@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+.env
+data/*.sqlite
+data/*.json
+logs/
+config/systems.json
+config/backup/
+data/
+*.exe
+*.exe.gz
+*.blob
+.env.*
+!.env.example

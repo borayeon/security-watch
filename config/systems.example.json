@@ -1,0 +1,80 @@
+[
+  {
+    "id": "sys-cloud",
+    "name": "클라우드 운영 서버 (예시)",
+    "techs": [
+      {
+        "id": "t-cloud-os",
+        "name": "Windows Server",
+        "aliases": ["windows", "microsoft", "윈도우"],
+        "currentVersion": "2022",
+        "targetVersion": "",
+        "advisoryLink": "",
+        "updatedAt": "",
+        "history": []
+      },
+      {
+        "id": "t-cloud-db",
+        "name": "PostgreSQL",
+        "aliases": ["postgres"],
+        "currentVersion": "16.4",
+        "targetVersion": "",
+        "advisoryLink": "",
+        "updatedAt": "",
+        "history": []
+      }
+    ]
+  },
+  {
+    "id": "sys-onprem",
+    "name": "내부 운영 서버 (예시)",
+    "techs": [
+      {
+        "id": "t-onprem-web",
+        "name": "Nginx",
+        "aliases": ["nginx"],
+        "currentVersion": "1.26.0",
+        "targetVersion": "",
+        "advisoryLink": "",
+        "updatedAt": "",
+        "history": []
+      }
+    ]
+  },
+  {
+    "id": "sys-dev",
+    "name": "개발 / 테스트 환경 (예시)",
+    "techs": [
+      {
+        "id": "t-dev-node",
+        "name": "Node.js",
+        "aliases": ["nodejs", "node"],
+        "currentVersion": "22.13.0",
+        "targetVersion": "",
+        "advisoryLink": "",
+        "updatedAt": "",
+        "history": []
+      },
+      {
+        "id": "t-dev-py",
+        "name": "Python",
+        "aliases": ["파이썬"],
+        "currentVersion": "3.11",
+        "targetVersion": "",
+        "advisoryLink": "",
+        "updatedAt": "",
+        "history": []
+      },
+      {
+        "id": "t-dev-docker",
+        "name": "Docker",
+        "aliases": ["도커"],
+        "currentVersion": "",
+        "targetVersion": "",
+        "advisoryLink": "",
+        "updatedAt": "",
+        "history": []
+      }
+    ]
+  }
+]

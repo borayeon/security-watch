@@ -1,0 +1,605 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace SecurityWatchLauncher
+{
+    internal static class Program
+    {
+        private const string ResourceName = "server.exe.gz";
+        private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+        private const int JobObjectExtendedLimitInformation = 9;
+
+        private static string _exeDir;
+        private static string _serverExePath;
+        private static string _logPath;
+        private static string _host = "127.0.0.1";
+        private static int _port = 3080;
+        private static string _url;
+
+        private static IntPtr _jobHandle = IntPtr.Zero;
+        private static Process _serverProc;
+        private static readonly object _procLock = new object();
+        private static readonly object _logLock = new object();
+
+        private static Control _ui;
+        private static NotifyIcon _notify;
+        private static ToolStripMenuItem _statusItem;
+        private static Icon _iconOn;
+        private static Icon _iconOff;
+        private static System.Windows.Forms.Timer _timer;
+        private static bool? _lastState;
+        private static int _checking;
+        private static volatile bool _restarting;
+        private static volatile bool _exiting;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IO_COUNTERS
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            _exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+            _logPath = Path.Combine(_exeDir, "logs", "server.log");
+            bool noBrowser = Array.Exists(args, a => string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase));
+            LoadEnvConfig(Path.Combine(_exeDir, ".env"));
+            string connectHost = (_host == "0.0.0.0" || _host == "::") ? "127.0.0.1" : _host;
+            _url = "http://" + connectHost + ":" + _port;
+
+            bool createdNew;
+            using (var mutex = new Mutex(true, "Global\\SecurityWatchExe_" + _port, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    if (!noBrowser) OpenDashboard();
+                    return;
+                }
+
+                try
+                {
+                    _serverExePath = EnsureServerBinary();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(
+                        "실행 바이너리 준비에 실패했습니다.\n" + ex.Message,
+                        "Security Watch",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                    return;
+                }
+
+                InitJobObject();
+
+                _ui = new Control();
+                var unused = _ui.Handle;
+
+                _iconOn = CreateStatusIcon(Color.FromArgb(46, 204, 113));
+                _iconOff = CreateStatusIcon(Color.FromArgb(231, 76, 60));
+
+                _notify = new NotifyIcon
+                {
+                    Icon = _iconOff,
+                    Text = "Security Watch: 시작 중",
+                    Visible = true
+                };
+
+                var menu = new ContextMenuStrip();
+                _statusItem = new ToolStripMenuItem("상태: 확인 중") { Enabled = false };
+                menu.Items.Add(_statusItem);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("대시보드 열기", null, (s, e) => OpenDashboard());
+                menu.Items.Add("폴더 열기", null, (s, e) => OpenFolder());
+                menu.Items.Add("서버 재시작", null, (s, e) => RestartServerAsync());
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("종료 (서버 중지)", null, (s, e) => ExitApp());
+
+                _notify.ContextMenuStrip = menu;
+                _notify.DoubleClick += (s, e) => OpenDashboard();
+
+                _timer = new System.Windows.Forms.Timer { Interval = 5000 };
+                _timer.Tick += (s, e) => RefreshStatusAsync();
+
+                SystemEvents.SessionEnding += OnSessionEnding;
+                Application.ApplicationExit += (s, e) => Cleanup();
+
+                StartServer();
+                _timer.Start();
+
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    bool ready = WaitForHealth(12000);
+                    if (_exiting) return;
+                    RunOnUi(() =>
+                    {
+                        if (_exiting) return;
+                        ApplyHealthState(ready, announceChange: false);
+                        if (ready)
+                        {
+                            if (!noBrowser) OpenDashboard();
+                            _notify.ShowBalloonTip(3000, "Security Watch", "백그라운드에서 구동 중입니다. 트레이 아이콘을 우클릭하세요.", ToolTipIcon.Info);
+                        }
+                    });
+                });
+
+                Application.Run();
+            }
+        }
+
+        private static void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            Cleanup();
+        }
+
+        private static void InitJobObject()
+        {
+            try
+            {
+                IntPtr job = CreateJobObject(IntPtr.Zero, null);
+                if (job == IntPtr.Zero) return;
+
+                var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                int size = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+                IntPtr ptr = Marshal.AllocHGlobal(size);
+                try
+                {
+                    Marshal.StructureToPtr(info, ptr, false);
+                    if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, ptr, (uint)size))
+                    {
+                        _jobHandle = job;
+                    }
+                    else
+                    {
+                        CloseHandle(job);
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+            catch { }
+        }
+
+        private static void RunOnUi(Action action)
+        {
+            if (_exiting || _ui == null || _ui.IsDisposed || !_ui.IsHandleCreated) return;
+            try
+            {
+                if (_ui.InvokeRequired) _ui.BeginInvoke(action);
+                else action();
+            }
+            catch { }
+        }
+
+        private static void LoadEnvConfig(string envFile)
+        {
+            if (!File.Exists(envFile)) return;
+            try
+            {
+                foreach (var raw in File.ReadAllLines(envFile, Encoding.UTF8))
+                {
+                    var line = raw.Trim();
+                    if (string.IsNullOrEmpty(line) || line.StartsWith("#")) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim().Trim('"', '\'');
+                    if (key == "PORT")
+                    {
+                        int p;
+                        if (int.TryParse(val, out p) && p > 0 && p <= 65535) _port = p;
+                    }
+                    else if (key == "HOST" && !string.IsNullOrEmpty(val))
+                    {
+                        _host = val;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static string EnsureServerBinary()
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            byte[] gzBytes;
+            using (var stream = asm.GetManifestResourceStream(ResourceName))
+            {
+                if (stream == null) throw new InvalidOperationException("내장 서버 리소스를 찾을 수 없습니다: " + ResourceName);
+                using (var ms = new MemoryStream())
+                {
+                    stream.CopyTo(ms);
+                    gzBytes = ms.ToArray();
+                }
+            }
+
+            string hashHex;
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(gzBytes);
+                var sb = new StringBuilder(16);
+                for (int i = 0; i < 6; i++) sb.Append(hash[i].ToString("x2"));
+                hashHex = sb.ToString();
+            }
+
+            string binRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SecurityWatch", "bin"
+            );
+            string binDir = Path.Combine(binRoot, hashHex);
+            string targetExe = Path.Combine(binDir, "security-watch-server.exe");
+
+            if (!File.Exists(targetExe) || new FileInfo(targetExe).Length <= 1024 * 1024)
+            {
+                Directory.CreateDirectory(binDir);
+                string tempExe = targetExe + ".tmp." + Process.GetCurrentProcess().Id;
+                try
+                {
+                    using (var inMs = new MemoryStream(gzBytes))
+                    using (var gz = new GZipStream(inMs, CompressionMode.Decompress))
+                    using (var outFs = File.Create(tempExe))
+                    {
+                        gz.CopyTo(outFs);
+                    }
+                    if (File.Exists(targetExe)) File.Delete(tempExe);
+                    else File.Move(tempExe, targetExe);
+                }
+                finally
+                {
+                    try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
+                }
+            }
+
+            CleanupOldBins(binRoot, hashHex);
+            return targetExe;
+        }
+
+        private static void CleanupOldBins(string binRoot, string currentHash)
+        {
+            try
+            {
+                if (!Directory.Exists(binRoot)) return;
+                foreach (var dir in Directory.GetDirectories(binRoot))
+                {
+                    if (string.Equals(Path.GetFileName(dir), currentHash, StringComparison.OrdinalIgnoreCase)) continue;
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static bool TestServer()
+        {
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create(_url + "/api/health");
+                req.Method = "GET";
+                req.Timeout = 2000;
+                req.ReadWriteTimeout = 2000;
+                using (var res = (HttpWebResponse)req.GetResponse())
+                {
+                    return (int)res.StatusCode == 200;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool WaitForHealth(int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs && !_exiting)
+            {
+                if (TestServer()) return true;
+                lock (_procLock)
+                {
+                    if (_serverProc != null && _serverProc.HasExited) return false;
+                }
+                Thread.Sleep(250);
+            }
+            return TestServer();
+        }
+
+        private static void AppendLog(string line)
+        {
+            if (line == null) return;
+            try
+            {
+                lock (_logLock)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(_logPath));
+                    File.AppendAllText(_logPath, line + Environment.NewLine, Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+
+        private static void RotateLogIfLarge()
+        {
+            try
+            {
+                if (File.Exists(_logPath) && new FileInfo(_logPath).Length > 5 * 1024 * 1024)
+                {
+                    string backup = _logPath + ".old";
+                    if (File.Exists(backup)) File.Delete(backup);
+                    File.Move(_logPath, backup);
+                }
+            }
+            catch { }
+        }
+
+        private static void StartServer()
+        {
+            if (TestServer()) return;
+            lock (_procLock)
+            {
+                if (_serverProc != null && !_serverProc.HasExited) return;
+
+                RotateLogIfLarge();
+                Directory.CreateDirectory(Path.GetDirectoryName(_logPath));
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = _serverExePath,
+                    WorkingDirectory = _exeDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+                psi.EnvironmentVariables["SECURITY_WATCH_HOME"] = _exeDir;
+
+                var startedAt = DateTime.UtcNow;
+                var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                proc.OutputDataReceived += (s, e) => AppendLog(e.Data);
+                proc.ErrorDataReceived += (s, e) => AppendLog(e.Data);
+                proc.Exited += (s, e) =>
+                {
+                    if (_exiting || _restarting) return;
+                    bool earlyExit = (DateTime.UtcNow - startedAt).TotalSeconds < 5;
+                    RunOnUi(() =>
+                    {
+                        ApplyHealthState(false, announceChange: false);
+                        if (earlyExit && _notify != null)
+                        {
+                            _notify.ShowBalloonTip(
+                                4000,
+                                "Security Watch",
+                                "서버를 시작하지 못했습니다. 포트 충돌 여부를 logs\\server.log에서 확인하세요.",
+                                ToolTipIcon.Warning
+                            );
+                        }
+                    });
+                };
+
+                proc.Start();
+                if (_jobHandle != IntPtr.Zero)
+                {
+                    try { AssignProcessToJobObject(_jobHandle, proc.Handle); } catch { }
+                }
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+                _serverProc = proc;
+            }
+        }
+
+        private static void StopServer()
+        {
+            Process proc;
+            lock (_procLock)
+            {
+                proc = _serverProc;
+                _serverProc = null;
+            }
+            if (proc == null) return;
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill();
+                    proc.WaitForExit(3000);
+                }
+            }
+            catch { }
+            finally
+            {
+                try { proc.Dispose(); } catch { }
+            }
+        }
+
+        private static void RestartServerAsync()
+        {
+            if (_restarting || _exiting) return;
+            _restarting = true;
+            _notify.Text = "Security Watch: 재시작 중";
+            _statusItem.Text = "상태: 재시작 중";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    StopServer();
+                    Thread.Sleep(400);
+                    StartServer();
+                    bool ok = WaitForHealth(10000);
+                    RunOnUi(() => ApplyHealthState(ok, announceChange: false));
+                }
+                finally
+                {
+                    _restarting = false;
+                }
+            });
+        }
+
+        private static void RefreshStatusAsync()
+        {
+            if (_exiting || _restarting) return;
+            if (Interlocked.CompareExchange(ref _checking, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    bool ok = TestServer();
+                    RunOnUi(() => ApplyHealthState(ok, announceChange: true));
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _checking, 0);
+                }
+            });
+        }
+
+        private static void ApplyHealthState(bool ok, bool announceChange)
+        {
+            if (_exiting || _notify == null) return;
+            if (ok)
+            {
+                _notify.Icon = _iconOn;
+                _notify.Text = "Security Watch: 구동 중";
+                _statusItem.Text = "상태: 구동 중 (" + _url + ")";
+            }
+            else
+            {
+                _notify.Icon = _iconOff;
+                _notify.Text = "Security Watch: 중지됨";
+                _statusItem.Text = "상태: 중지됨";
+            }
+
+            if (announceChange && _lastState.HasValue && _lastState.Value != ok)
+            {
+                _notify.ShowBalloonTip(3000, "Security Watch", ok ? "서버가 구동 중입니다." : "서버가 중지되었습니다.", ToolTipIcon.Info);
+            }
+            _lastState = ok;
+        }
+
+        private static void OpenDashboard()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("msedge", "--app=" + _url) { UseShellExecute = true });
+            }
+            catch
+            {
+                try { Process.Start(new ProcessStartInfo(_url) { UseShellExecute = true }); }
+                catch { }
+            }
+        }
+
+        private static void OpenFolder()
+        {
+            try { Process.Start(new ProcessStartInfo("explorer.exe", _exeDir) { UseShellExecute = true }); }
+            catch { }
+        }
+
+        private static Icon CreateStatusIcon(Color dotColor)
+        {
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp))
+            using (var bg = new SolidBrush(Color.FromArgb(16, 27, 50)))
+            using (var fg = new SolidBrush(dotColor))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.FillEllipse(bg, 1, 1, 30, 30);
+                g.FillEllipse(fg, 7, 7, 18, 18);
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        private static void Cleanup()
+        {
+            if (_exiting) return;
+            _exiting = true;
+            try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
+            try { if (_timer != null) { _timer.Stop(); _timer.Dispose(); } } catch { }
+            StopServer();
+            if (_jobHandle != IntPtr.Zero)
+            {
+                try { CloseHandle(_jobHandle); } catch { }
+                _jobHandle = IntPtr.Zero;
+            }
+            try
+            {
+                if (_notify != null)
+                {
+                    _notify.Visible = false;
+                    _notify.Dispose();
+                }
+            }
+            catch { }
+            try { if (_iconOn != null) _iconOn.Dispose(); } catch { }
+            try { if (_iconOff != null) _iconOff.Dispose(); } catch { }
+            try { if (_ui != null && !_ui.IsDisposed) _ui.Dispose(); } catch { }
+        }
+
+        private static void ExitApp()
+        {
+            Cleanup();
+            Application.Exit();
+        }
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "security-watch",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KISA RSS 기반 사내 보안공지 모니터링",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "check": "node --check src/server.js && node --check src/paths.js && node --check src/env.js && node --check src/collector.js && node --check src/matcher.js && node --check src/systems.js && node --check src/db.js && node --check src/notifier.js && node --check src/kisaParser.js && node --check src/catalog.js && node --check public/app.js",
+    "test": "node --test",
+    "build:exe": "node scripts/build-exe.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "node-cron": "^4.2.1",
+    "nodemailer": "^10.6.6",
+    "rss-parser": "^3.13.0",
+    "sql.js": "^1.13.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6"
+  }
+}

@@ -1,0 +1,46 @@
+import nodemailer from "nodemailer";
+
+function configured() {
+  return Boolean(process.env.SMTP_HOST && process.env.MAIL_TO && process.env.MAIL_FROM);
+}
+
+export async function sendAlert(post) {
+  if (!configured()) {
+    console.log("[MAIL] SMTP 미설정: 이메일 발송 생략 (대시보드에는 저장됨)");
+    return false;
+  }
+  const port = Number(process.env.SMTP_PORT || 587);
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure: String(process.env.SMTP_SECURE).toLowerCase() === "true",
+    auth: process.env.SMTP_USER ? {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS
+    } : undefined
+  });
+
+  const techText = post.matches.map(t =>
+    `- ${t.name}${t.version ? ` (등록 버전: ${t.version})` : ""}${t.environment ? ` / ${t.environment}` : ""}`
+  ).join("\n");
+
+  await transporter.sendMail({
+    from: process.env.MAIL_FROM,
+    to: process.env.MAIL_TO.split(",").map(x => x.trim()).filter(Boolean),
+    subject: `[Security Watch] KISA 관련 보안공지: ${post.title}`,
+    text: [
+      "KISA 보안공지에서 등록 기술과 일치하는 키워드가 발견되었습니다.",
+      "",
+      `제목: ${post.title}`,
+      `게시일: ${post.publishedAt || "확인 필요"}`,
+      `관련 기술:\n${techText}`,
+      "",
+      "주의: 키워드 일치 결과이며 실제 취약 여부를 확정한 것이 아닙니다.",
+      "영향 제품 및 버전 범위를 원문에서 확인해 주세요.",
+      "",
+      `원문: ${post.link || ""}`
+    ].join("\n")
+  });
+  console.log(`[MAIL] 발송 완료: ${post.title}`);
+  return true;
+}

@@ -1,0 +1,199 @@
+import initSqlJs from "sql.js";
+import fs from "node:fs";
+import path from "node:path";
+import sea from "node:sea";
+import { appHome, isSea, writeFileAtomic } from "./paths.js";
+
+const dataDir = path.join(appHome, "data");
+const dbFile = process.env.DB_FILE ? path.resolve(process.env.DB_FILE) : path.join(dataDir, "security-watch.sqlite");
+fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+
+let SQL;
+let db;
+
+export async function initDb() {
+  if (!SQL) {
+    SQL = await initSqlJs(
+      isSea() ? { wasmBinary: new Uint8Array(sea.getRawAsset("sql-wasm.wasm")) } : undefined
+    );
+  }
+  if (fs.existsSync(dbFile)) {
+    db = new SQL.Database(fs.readFileSync(dbFile));
+  } else {
+    db = new SQL.Database();
+  }
+  db.run(`
+    CREATE TABLE IF NOT EXISTS posts (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      link TEXT,
+      published_at TEXT,
+      content TEXT,
+      matched_technologies TEXT DEFAULT '[]',
+      relevance TEXT DEFAULT 'unmatched',
+      status TEXT DEFAULT '미확인',
+      first_seen_at TEXT NOT NULL,
+      notified_at TEXT,
+      cves TEXT DEFAULT '[]',
+      extracted_versions TEXT DEFAULT '[]',
+      detail_fetched_at TEXT,
+      action_date TEXT
+    );
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+  `);
+  const cols = new Set((db.exec("PRAGMA table_info(posts)")[0]?.values || []).map(r => r[1]));
+  if (!cols.has("cves")) db.run("ALTER TABLE posts ADD COLUMN cves TEXT DEFAULT '[]'");
+  if (!cols.has("extracted_versions")) db.run("ALTER TABLE posts ADD COLUMN extracted_versions TEXT DEFAULT '[]'");
+  if (!cols.has("detail_fetched_at")) db.run("ALTER TABLE posts ADD COLUMN detail_fetched_at TEXT");
+  if (!cols.has("action_date")) db.run("ALTER TABLE posts ADD COLUMN action_date TEXT");
+  saveDb();
+}
+
+export function saveDb() {
+  if (!db) return;
+  writeFileAtomic(dbFile, Buffer.from(db.export()));
+}
+
+export function getMeta(key) {
+  const stmt = db.prepare("SELECT value FROM app_meta WHERE key = ?");
+  stmt.bind([key]);
+  const value = stmt.step() ? stmt.getAsObject().value : null;
+  stmt.free();
+  return value;
+}
+
+export function setMeta(key, value) {
+  db.run("INSERT INTO app_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, String(value)]);
+  saveDb();
+}
+
+export function hasPost(id) {
+  const stmt = db.prepare("SELECT 1 FROM posts WHERE id = ?");
+  stmt.bind([id]);
+  const found = stmt.step();
+  stmt.free();
+  return found;
+}
+
+export function insertPost(post) {
+  const matches = post.matches || [];
+  const relevance = post.relevance || (matches.length ? "matched" : "unmatched");
+  db.run(`INSERT OR IGNORE INTO posts
+    (id,title,link,published_at,content,matched_technologies,relevance,status,first_seen_at,cves,extracted_versions,detail_fetched_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [post.id, post.title, post.link || "", post.publishedAt || "", post.content || "",
+     JSON.stringify(matches), relevance, "미확인", new Date().toISOString(),
+     JSON.stringify(post.cves || []), JSON.stringify(post.extractedVersions || []), post.detailFetchedAt || null]);
+  saveDb();
+}
+
+export function listPostsNeedingDetail(limit = 15) {
+  const stmt = db.prepare("SELECT id, title, link, content FROM posts WHERE detail_fetched_at IS NULL AND link IS NOT NULL AND link != '' LIMIT ?");
+  stmt.bind([limit]);
+  const rows = [];
+  while (stmt.step()) rows.push(stmt.getAsObject());
+  stmt.free();
+  return rows;
+}
+
+export function updatePostDetail(id, { link, content, cves, extractedVersions, matches }) {
+  db.run(
+    `UPDATE posts SET link = COALESCE(?, link), content = ?, cves = ?, extracted_versions = ?,
+      matched_technologies = ?, relevance = ?, detail_fetched_at = ? WHERE id = ?`,
+    [link || null, content, JSON.stringify(cves || []), JSON.stringify(extractedVersions || []),
+     JSON.stringify(matches || []), matches?.length ? "matched" : "unmatched", new Date().toISOString(), id]
+  );
+  saveDb();
+}
+
+export function updateNotified(id) {
+  db.run("UPDATE posts SET notified_at = ? WHERE id = ?", [new Date().toISOString(), id]);
+  saveDb();
+}
+
+function todayLocal() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+export function updateStatus(id, status, actionDate) {
+  const stmt = db.prepare("SELECT status, action_date FROM posts WHERE id = ?");
+  stmt.bind([id]);
+  const cur = stmt.step() ? stmt.getAsObject() : null;
+  stmt.free();
+  if (!cur) return null;
+
+  const nextStatus = status ?? cur.status;
+  let nextDate = cur.action_date || null;
+  if (actionDate !== undefined) {
+    nextDate = String(actionDate || "").trim() || null;
+  } else if ((nextStatus === "조치 완료" || nextStatus === "영향 없음") && !nextDate) {
+    nextDate = todayLocal();
+  }
+  db.run("UPDATE posts SET status = ?, action_date = ? WHERE id = ?", [nextStatus, nextDate, id]);
+  saveDb();
+  return { status: nextStatus, action_date: nextDate };
+}
+
+// 기술 목록이 바뀌면 저장된 모든 공지의 매칭 결과를 다시 계산
+export function recomputeMatches(matchFn) {
+  const rows = db.exec("SELECT id, title, content FROM posts")[0]?.values || [];
+  db.run("BEGIN");
+  for (const [id, title, content] of rows) {
+    const m = matchFn(title, content);
+    db.run("UPDATE posts SET matched_technologies = ?, relevance = ? WHERE id = ?",
+      [JSON.stringify(m), m.length ? "matched" : "unmatched", id]);
+  }
+  db.run("COMMIT");
+  saveDb();
+  return rows.length;
+}
+
+const likeEsc = (s) => s.replace(/[\\%_]/g, "\\$&");
+
+export function listPosts({ q = "", relevance = "all", status = "all", limit = 500 } = {}) {
+  const conditions = [];
+  const params = [];
+  // 공백으로 나눈 단어가 모두 (제목 / 본문 / 관련 기술 / CVE) 중 어딘가에 있어야 함, 대소문자 무시
+  for (const token of String(q).trim().split(/\s+/).filter(Boolean).slice(0, 8)) {
+    const pat = `%${likeEsc(token)}%`;
+    conditions.push("(title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR matched_technologies LIKE ? ESCAPE '\\' OR cves LIKE ? ESCAPE '\\')");
+    params.push(pat, pat, pat, pat);
+  }
+  if (relevance !== "all") { conditions.push("relevance = ?"); params.push(relevance); }
+  if (status !== "all") { conditions.push("status = ?"); params.push(status); }
+  const limitNum = Number(limit);
+  const limitClause = Number.isFinite(limitNum) && limitNum > 0 ? " LIMIT ?" : "";
+  if (limitClause) params.push(Math.floor(limitNum));
+  const sql = `SELECT * FROM posts ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""}
+    ORDER BY COALESCE(published_at, first_seen_at) DESC${limitClause}`;
+  const stmt = db.prepare(sql);
+  stmt.bind(params);
+  const rows = [];
+  while (stmt.step()) {
+    const row = stmt.getAsObject();
+    try { row.matched_technologies = JSON.parse(row.matched_technologies || "[]"); } catch { row.matched_technologies = []; }
+    try { row.cves = JSON.parse(row.cves || "[]"); } catch { row.cves = []; }
+    try { row.extracted_versions = JSON.parse(row.extracted_versions || "[]"); } catch { row.extracted_versions = []; }
+    rows.push(row);
+  }
+  stmt.free();
+  return rows;
+}
+
+export function getStats() {
+  const scalar = (sql) => {
+    const result = db.exec(sql);
+    return result[0]?.values[0]?.[0] ?? 0;
+  };
+  return {
+    total: scalar("SELECT COUNT(*) FROM posts"),
+    related: scalar("SELECT COUNT(*) FROM posts WHERE relevance='matched'"),
+    pending: scalar("SELECT COUNT(*) FROM posts WHERE relevance='matched' AND status='미확인'"),
+    notified: scalar("SELECT COUNT(*) FROM posts WHERE notified_at IS NOT NULL")
+  };
+}
