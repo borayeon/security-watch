@@ -265,3 +265,72 @@ test("systems: syncSelfRuntime은 sys-self의 Node.js·SQLite 실행 버전을 �
   // 이미 같으면 다시 쓰지 않음
   assert.equal(syncSelfRuntime({ nodeVersion: "25.2.1", sqliteVersion: "3.49.1" }), false);
 });
+
+test("summary: 이슈 시스템·업데이트 필요·긴급·미처리 공지 수식과 불변식 검증", async () => {
+  const { summarizeOverview } = await import("../src/summary.js");
+  const pNode = { id: "post-node", severity: "high", severityScore: 7.5 };
+  const pMs = { id: "post-ms", severity: "critical", severityScore: 9.8 };
+  const pMed = { id: "post-med", severity: "medium", severityScore: 5.3 };
+
+  const systems = [
+    {
+      id: "sys-self", name: "Security Watch", issueCount: 1,
+      techs: [
+        { id: "t1", name: "Node.js", currentVersion: "25.2.1", needsUpdate: false, patched: true, issue: true, maxSeverity: "high", posts: [pNode] },
+        { id: "t2", name: "Express", currentVersion: "5.3.0", needsUpdate: false, patched: false, issue: false, maxSeverity: "", posts: [] }
+      ]
+    },
+    {
+      id: "sys-dev", name: "개발 환경", issueCount: 2,
+      techs: [
+        { id: "t3", name: "Node.js", currentVersion: "22.13.0", needsUpdate: true, targetSource: "auto", patched: false, issue: true, maxSeverity: "high", posts: [pNode] },
+        { id: "t4", name: "Docker", currentVersion: "", needsUpdate: false, patched: false, issue: true, maxSeverity: "medium", posts: [pMed] }
+      ]
+    },
+    {
+      id: "sys-cloud", name: "클라우드", issueCount: 1,
+      techs: [
+        { id: "t5", name: "Windows Server", currentVersion: "2022", needsUpdate: false, patched: false, issue: true, maxSeverity: "critical", posts: [pMs] }
+      ]
+    },
+    {
+      id: "sys-onprem", name: "내부 서버", issueCount: 1,
+      techs: [
+        // 공지 없이 수동 지정 업데이트만 있는 경우
+        { id: "t6", name: "Nginx", currentVersion: "1.26.0", needsUpdate: true, targetSource: "manual", patched: false, issue: true, maxSeverity: "", posts: [] }
+      ]
+    },
+    {
+      id: "sys-ok", name: "정상 서버", issueCount: 0,
+      techs: [
+        { id: "t7", name: "PostgreSQL", currentVersion: "16.6", needsUpdate: false, patched: false, issue: false, maxSeverity: "", posts: [] }
+      ]
+    }
+  ];
+
+  const s = summarizeOverview(systems);
+  assert.equal(s.totalSystems, 5);
+  assert.equal(s.totalTechs, 7);
+  assert.equal(s.issueSystemCount, 4);
+  assert.equal(s.issueItemCount, 5);
+
+  // 불변식 1: 조치 항목 상호 배타 분할 합 === issueItemCount
+  assert.equal(s.updateCount, 2);
+  assert.equal(s.checkCount, 1);
+  assert.equal(s.noverCount, 1);
+  assert.equal(s.patchedCount, 1);
+  assert.equal(s.updateCount + s.checkCount + s.noverCount + s.patchedCount, s.issueItemCount);
+  assert.equal(s.manualOnlyUpdateCount, 1);
+
+  // 불변식 2: 고유 공지 기준 중복 제거 (post-node가 2개 시스템에 걸려도 1건)
+  assert.equal(s.openPostCount, 3);
+  assert.equal(s.criticalPostCount, 1);
+  assert.equal(s.highPostCount, 1);
+  assert.equal(s.mediumPostCount, 1);
+  assert.equal(s.urgentPostCount, 2);
+  assert.equal(s.criticalPostCount + s.highPostCount + s.mediumPostCount + s.lowPostCount + s.nonePostCount, s.openPostCount);
+
+  // 항목 기준 심각도(itemBySeverity)와 공지 기준 심각도(postBySeverity) 구분 확인
+  assert.equal(s.itemBySeverity.high, 2);
+  assert.equal(s.postBySeverity.high, 1);
+});

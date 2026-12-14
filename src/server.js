@@ -10,8 +10,9 @@ import { getSystems, saveSystems, syncSelfRuntime, completeUpdate, undoUpdate, a
 import { collectKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
-import { recomputeSeverities, enrichCveScores, severityRank } from "./severity.js";
+import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
 import { autoTargetVersion } from "./versions.js";
+import { summarizeOverview } from "./summary.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3080);
@@ -220,14 +221,46 @@ async function runCollection() {
   } finally { collecting = false; }
 }
 
+function buildStats(systems = overview()) {
+  const dbStats = getStats();
+  const summary = summarizeOverview(systems);
+  return {
+    ...dbStats,
+    pending: summary.openPostCount,
+    urgent: summary.urgentPostCount,
+    summary
+  };
+}
+
 app.get("/api/health", (_req, res) => res.json({
   ok: true,
   collecting,
+  enriching: isEnriching(),
   lastCollectAt: getMeta("last_collect_at") || "",
   lastErrorAt: lastError?.at || "",
   lastError: lastError?.message || ""
 }));
-app.get("/api/stats", (_req, res) => res.json(getStats()));
+app.get("/api/stats", (_req, res) => res.json(buildStats()));
+app.post("/api/refresh", (_req, res) => {
+  try {
+    syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
+    recompute();
+    recomputeSeverities();
+    const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
+    syncPostStatus(openMatchedIds);
+    runSeverityLookup();
+    const systems = overview();
+    res.json({
+      ok: true,
+      systems,
+      stats: buildStats(systems),
+      enriching: isEnriching(),
+      refreshedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 app.get("/api/posts", (req, res) => {
   res.json(listPosts({
     q: String(req.query.q || ""),

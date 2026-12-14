@@ -109,6 +109,7 @@ export async function fetchNvdScore(cve, { fetchImpl = fetch, apiKey = process.e
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let enriching = false;
+export const isEnriching = () => enriching;
 
 // 점수가 없는 CVE를 NVD에서 조회해 캐시하고 공지 심각도를 다시 계산
 // NVD 공개 API 제한(키 없이 30초에 5회)에 맞춰 천천히 조회

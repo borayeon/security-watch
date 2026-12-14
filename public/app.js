@@ -65,6 +65,8 @@ let edit = [];      // 시스템 탭 편집본
 let dirty = false;
 let lastDataJson = "";
 let uidSeq = 0;
+let issueFilter = "all"; // "all" | "update" | "urgent"
+let fastPollTimer = null;
 const open = new Set();
 
 const SEEN = "sw-seen-posts";
@@ -92,20 +94,88 @@ $$("[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.datase
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
 /* ───────── 데이터 ───────── */
-function applyServerSystems(next, { forceRender = false } = {}) {
+function fmtTime(d = new Date()) {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (isNaN(dt)) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(dt.getHours())}:${p(dt.getMinutes())}:${p(dt.getSeconds())}`;
+}
+function markRefreshed(at = new Date()) {
+  const el = $("lastRefresh");
+  if (el) el.textContent = `${fmtTime(at)} 갱신`;
+}
+
+// 서버(src/summary.js)와 동일한 단일 수식으로 이슈 현황 수치 계산
+function summarizeLocal(systems = []) {
+  let totalTechs = 0, issueSystemCount = 0, issueItemCount = 0;
+  let updateCount = 0, checkCount = 0, noverCount = 0, patchedCount = 0, manualOnlyUpdateCount = 0;
+  const itemBySeverity = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
+  const openPosts = new Map();
+  for (const s of systems) {
+    const techs = s.techs || [];
+    totalTechs += techs.length;
+    let sysHasIssue = false;
+    for (const t of techs) {
+      const posts = t.posts || [];
+      if (!t.issue) continue;
+      sysHasIssue = true;
+      issueItemCount++;
+      const a = actionOf(t);
+      if (a.kind === "update") {
+        updateCount++;
+        if (!posts.length) manualOnlyUpdateCount++;
+      } else if (a.kind === "check") checkCount++;
+      else if (a.kind === "nover") noverCount++;
+      else if (a.kind === "patched") patchedCount++;
+      const sk = t.maxSeverity || "none";
+      itemBySeverity[sk in itemBySeverity ? sk : "none"]++;
+      for (const p of posts) if (!openPosts.has(p.id)) openPosts.set(p.id, p);
+    }
+    if (sysHasIssue) issueSystemCount++;
+  }
+  const postBySeverity = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
+  for (const p of openPosts.values()) {
+    const k = p.severity || "none";
+    postBySeverity[k in postBySeverity ? k : "none"]++;
+  }
+  return {
+    totalSystems: systems.length,
+    totalTechs,
+    issueSystemCount,
+    issueItemCount,
+    updateCount,
+    checkCount,
+    noverCount,
+    patchedCount,
+    manualOnlyUpdateCount,
+    openPostCount: openPosts.size,
+    criticalPostCount: postBySeverity.critical,
+    highPostCount: postBySeverity.high,
+    urgentPostCount: postBySeverity.critical + postBySeverity.high,
+    mediumPostCount: postBySeverity.medium,
+    lowPostCount: postBySeverity.low,
+    nonePostCount: postBySeverity.none,
+    itemBySeverity,
+    postBySeverity
+  };
+}
+
+function applyServerSystems(next, { forceRender = false, refreshedAt } = {}) {
   const nextJson = JSON.stringify(next);
   const changed = nextJson !== lastDataJson;
   lastDataJson = nextJson;
   data = next;
+  markRefreshed(refreshedAt || new Date());
   if (!dirty && (changed || forceRender)) { edit = structuredClone(data); renderSystems(); }
   if (changed || forceRender) renderIssues();
 }
-async function loadSystems() {
-  applyServerSystems(await api("/api/systems"));
+async function loadSystems(forceRender = false) {
+  applyServerSystems(await api("/api/systems"), { forceRender });
 }
 async function loadStats() {
   const s = await api("/api/stats");
   $("postBadge").textContent = s.pending || "";
+  return s;
 }
 function setDirty(v) {
   dirty = v;
@@ -209,41 +279,77 @@ function recentActions() {
 }
 
 function renderIssues() {
-  const techs = data.flatMap(s => s.techs);
-  const issueSys = data.filter(s => s.issueCount);
-  // 아래 목록에 남아 있는 공지(아직 처리하지 않은 시스템이 하나라도 있는 공지), 여러 시스템에 걸려도 1건
-  const openPosts = new Set(techs.flatMap(t => t.posts.map(p => p.id)));
-  const setStat = (id, val) => {
+  const sum = summarizeLocal(data);
+  const setStat = (id, val, sub = "") => {
     const el = $(id);
     if (!el) return;
     el.textContent = val;
+    const subEl = $(id + "Sub");
+    if (subEl) subEl.textContent = sub || "\u00A0";
     el.closest("article")?.classList.toggle("is-zero", Number(val) === 0);
   };
-  setStat("stSys", issueSys.length);
-  setStat("stUpd", techs.filter(t => t.needsUpdate).length);
-  setStat("stPost", openPosts.size);
-  setStat("stTech", techs.length);
-  const urgent = new Set(techs.flatMap(t => t.posts.filter(p => p.severity === "critical" || p.severity === "high").map(p => p.id)));
-  setStat("stUrgent", urgent.size);
-  const issueCount = techs.filter(t => t.issue).length;
-  $("issueBadge").textContent = issueCount || "";
+  setStat("stSys", sum.issueSystemCount, `전체 ${sum.totalSystems}개 중`);
+  setStat("stUpd", sum.updateCount, sum.issueItemCount ? `조치 항목 ${sum.issueItemCount}건 중` : "조치 항목 없음");
+  setStat("stPost", sum.openPostCount, sum.issueItemCount ? `고유 공지 · 항목 ${sum.issueItemCount}건 연결` : "미처리 공지 없음");
+  setStat("stTech", sum.totalTechs, `${sum.totalSystems}개 시스템`);
+  $("issueBadge").textContent = sum.issueItemCount || "";
+  // 사이드바 '보안공지' 배지도 미처리 관련 공지(고유 건수)와 항상 일치시킴
+  $("postBadge").textContent = sum.openPostCount || "";
 
+  $$("[data-stat-filter]").forEach(card => {
+    const f = card.dataset.statFilter;
+    card.classList.toggle("is-active", f === "update" && issueFilter === f);
+  });
+
+  const cvssEl = $("cvssBar");
   if (!data.length) {
+    if (cvssEl) { cvssEl.hidden = true; cvssEl.innerHTML = ""; }
+    renderNewBanner(new Set());
     $("issues").innerHTML = `<div class="empty">등록된 시스템이 없습니다.<br><a href="#systems" data-goto="systems">시스템 관리</a>에서 시스템과 기술을 먼저 등록하세요.</div>`;
     return;
   }
   const newIds = getNewIds();
   renderNewBanner(newIds);
 
+  // CVSS 심각도 단계별 건수 표시
+  if (cvssEl) {
+    if (sum.openPostCount > 0 || sum.issueItemCount > 0) {
+      const tiers = [
+        { key: "critical", label: "긴급", count: sum.criticalPostCount },
+        { key: "high", label: "높음", count: sum.highPostCount },
+        { key: "medium", label: "중간", count: sum.mediumPostCount },
+        { key: "low", label: "낮음", count: sum.lowPostCount },
+        { key: "none", label: "미분류", count: sum.nonePostCount }
+      ];
+      const pills = tiers.map(tr => `
+        <span class="cvss-pill sev-${tr.key}${tr.count === 0 ? " is-zero" : ""}">
+          <span class="cvss-dot"></span>
+          <span>${tr.label}</span>
+          <span class="cvss-cnt">${tr.count}</span>
+        </span>`).join("");
+      cvssEl.hidden = false;
+      cvssEl.innerHTML = `
+        <span class="cvss-title">CVSS 단계별 현황</span>
+        <div class="cvss-pills">${pills}</div>`;
+    } else {
+      cvssEl.hidden = true;
+      cvssEl.innerHTML = "";
+    }
+  }
+
   // 시스템 × 기술 단위의 조치 항목: 심각도 등급 → CVSS 점수 내림차순 → 조치 유형 → 공지 수 순
-  const items = data.flatMap(s => s.techs.filter(t => t.issue).map(t => ({ s, t, a: actionOf(t) })));
+  const allItems = data.flatMap(s => s.techs.filter(t => t.issue).map(t => ({ s, t, a: actionOf(t) })));
   const kindRank = { update: 0, check: 1, nover: 2, patched: 3 };
   const scoreOf = (t) => Number(t.maxSeverityScore ?? t.posts?.[0]?.severityScore ?? -1);
-  items.sort((x, y) => sevRank(x.t.maxSeverity) - sevRank(y.t.maxSeverity)
+  allItems.sort((x, y) => sevRank(x.t.maxSeverity) - sevRank(y.t.maxSeverity)
     || scoreOf(y.t) - scoreOf(x.t)
     || kindRank[x.a.kind] - kindRank[y.a.kind]
     || y.t.posts.length - x.t.posts.length
     || x.t.name.localeCompare(y.t.name));
+
+  const items = issueFilter === "update"
+    ? allItems.filter(x => x.a.kind === "update")
+    : allItems;
 
   const groupCounts = new Map();
   for (const it of items) {
@@ -251,15 +357,17 @@ function renderIssues() {
     groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
   }
 
+  const filterLabel = issueFilter === "update" ? "업데이트 필요만 보기" : "";
   const ok = data.filter(s => !s.issueCount).map(s => esc(s.name));
-  const summary = items.length
+  const summary = allItems.length
     ? `<div class="act-toolbar">
         <div class="act-toolbar-left">
-          <h3>조치 항목 ${items.length}건</h3>
-          <span class="act-toolbar-meta">관련 공지 ${openPosts.size}건</span>
+          <h3>조치 항목 ${items.length}건${issueFilter !== "all" ? ` <span class="act-toolbar-meta">(전체 ${allItems.length}건)</span>` : ""}</h3>
+          ${filterLabel ? `<button type="button" class="filter-chip" data-clear-filter>${filterLabel} ×</button>` : ""}
           ${SEV_ORDER.filter(k => k).map(k => {
             const n = groupCounts.get(k) || 0;
-            return n ? `<span class="badge sev sev-${k}">${SEV[k]} ${n}</span>` : "";
+            const pCnt = sum.postBySeverity[k] || 0;
+            return n ? `<span class="badge sev sev-${k}" data-tip="심각도 '${SEV[k]}'에 해당하는 조치 항목(시스템×기술) ${n}건 · 고유 공지 ${pCnt}건">${SEV[k]} 항목 ${n}</span>` : "";
           }).join("")}
         </div>
         <span class="act-toolbar-meta">시스템별 개별 처리 · 처리 후 되돌리기 가능</span>
@@ -299,8 +407,11 @@ function renderIssues() {
       ${r.undo ? `<button class="ghost small" ${r.undo}>되돌리기</button>` : ""}
     </div>`).join("")}</div>` : "";
 
-  $("issues").innerHTML = (items.length ? summary + `<div class="card act-list">${rows}</div>`
-    : `<div class="empty good">✓ 현재 조치가 필요한 항목이 없습니다.</div>`)
+  const emptyBlock = !allItems.length
+    ? `<div class="empty good">✓ 현재 조치가 필요한 항목이 없습니다.</div>`
+    : `<div class="empty">선택한 조건(${esc(filterLabel)})에 해당하는 항목이 없습니다. <button type="button" class="ghost small" data-clear-filter>전체 보기</button></div>`;
+
+  $("issues").innerHTML = (items.length ? summary + `<div class="card act-list">${rows}</div>` : (allItems.length ? summary : "") + emptyBlock)
     + (ok.length ? `<p class="muted ok-line">이상 없음: ${ok.join(" · ")}</p>` : "")
     + recentHtml;
 }
@@ -531,10 +642,33 @@ async function unackItem(sid, tid, postIds) {
 }
 
 document.addEventListener("click", async (e) => {
+  const statCard = e.target.closest("[data-stat-filter]");
+  if (statCard) {
+    const f = statCard.dataset.statFilter;
+    if (f === "posts") {
+      $("relevance").value = "matched";
+      $("status").value = "all";
+      showTab("posts");
+      loadPosts();
+    } else if (f === "systems") {
+      showTab("systems");
+    } else if (f === "all") {
+      issueFilter = "all";
+      renderIssues();
+    } else {
+      issueFilter = issueFilter === f ? "all" : f;
+      renderIssues();
+    }
+    return;
+  }
   const el = e.target.closest("button, a");
   if (!el) return;
   const d = el.dataset;
-  if (el.id === "ackAllNew") {
+  if ("clearFilter" in d) {
+    issueFilter = "all";
+    renderIssues();
+  }
+  else if (el.id === "ackAllNew") {
     setNewIds(new Set()); renderIssues(); if (!$("tab-posts").hidden) loadPosts();
     note("신규 패치 알림 강조를 모두 해제했습니다.");
   }
@@ -1277,13 +1411,31 @@ $("severity").addEventListener("change", loadPosts);
 $("status").addEventListener("change", loadPosts);
 $("kwHl")?.addEventListener("change", loadPosts);
 
+$("refreshIssues")?.addEventListener("click", async () => {
+  const b = $("refreshIssues");
+  b.disabled = true; b.textContent = "갱신 중...";
+  try {
+    const r = await api("/api/refresh", { method: "POST", body: "{}" });
+    applyServerSystems(r.systems, { forceRender: true, refreshedAt: r.refreshedAt });
+    $("postBadge").textContent = r.stats?.pending || "";
+    if (!$("tab-posts").hidden) loadPosts();
+    await health();
+    checkNew();
+    const s = r.stats?.summary;
+    note(s
+      ? `갱신 완료 · 이슈 시스템 ${s.issueSystemCount} / 조치 항목 ${s.issueItemCount} / 미처리 공지 ${s.openPostCount}${r.enriching ? " (CVSS 조회 진행 중)" : ""}`
+      : "최신 상태로 갱신했습니다.");
+  } catch (err) { alert("갱신 실패: " + err.message); }
+  finally { b.disabled = false; b.textContent = "↻ 갱신"; }
+});
+
 $("collect").addEventListener("click", async () => {
   const b = $("collect");
   b.disabled = true; b.textContent = "수집 중...";
   try {
     const r = await api("/api/collect", { method: "POST" });
     note(r.skipped ? "이미 수집 중입니다." : `수집 완료 · 신규 ${r.inserted}건 / 관련 ${r.matched}건 / 메일 ${r.notified}건`);
-    await loadSystems(); await Promise.all([loadStats(), loadPosts()]);
+    await loadSystems(true); await Promise.all([loadStats(), loadPosts(), health()]);
     checkNew();
   } catch (err) { alert("수집 실패: " + err.message); }
   finally { b.disabled = false; b.textContent = "↻ 지금 수집"; }
@@ -1403,7 +1555,7 @@ function renderLastCollect(h) {
   const el = $("lastCollect");
   if (!el) return;
   const ok = h?.lastCollectAt ? fmtDateTime(h.lastCollectAt) : "";
-  el.textContent = `마지막 수집: ${ok || "없음"}`;
+  el.textContent = `마지막 수집\n${ok || "없음"}`;
   const failedLater = h?.lastErrorAt && (!h.lastCollectAt || new Date(h.lastErrorAt) > new Date(h.lastCollectAt));
   el.classList.toggle("ok", Boolean(ok) && !failedLater);
   el.classList.toggle("warn", Boolean(failedLater));
@@ -1411,11 +1563,23 @@ function renderLastCollect(h) {
     ? `마지막 수집 시도 실패 (${fmtDateTime(h.lastErrorAt)}): ${h.lastError || "알 수 없는 오류"}`
     : "KISA 보안공지를 마지막으로 수집(연결)한 시각입니다.";
 }
+function scheduleFastPoll() {
+  if (fastPollTimer) return;
+  fastPollTimer = setTimeout(async () => {
+    fastPollTimer = null;
+    await health();
+    await loadSystems();
+    await loadStats();
+    if (!$("tab-posts").hidden) loadPosts();
+  }, 8000);
+}
 async function health() {
   try {
     const h = await api("/api/health");
-    $("health").textContent = h.collecting ? "수집 중" : "● 수집 서비스 정상"; $("health").classList.add("ok");
+    $("health").textContent = h.collecting ? "수집 중" : (h.enriching ? "● CVSS 조회 중" : "● 수집 서비스 정상");
+    $("health").classList.add("ok");
     renderLastCollect(h);
+    if (h.collecting || h.enriching) scheduleFastPoll();
   }
   catch { $("health").textContent = "● 연결 오류"; $("health").classList.remove("ok"); }
 }

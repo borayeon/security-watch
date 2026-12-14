@@ -22,7 +22,8 @@
     <div class="side-status">
       <div class="nav-lbl">수집 상태</div>
       <span id="health" class="pill" data-tip="'정상'이면 15분마다 KISA 공지를 자동으로 수집하고 있습니다.">연결 확인 중</span>
-      <span id="lastCollect" class="pill" data-tip="KISA 보안공지를 마지막으로 수집(연결)한 시각입니다.">마지막 수집: -</span>
+      <span id="lastCollect" class="pill" data-tip="KISA 보안공지를 마지막으로 수집(연결)한 시각입니다.">마지막 수집
+-</span>
       <button id="collect" data-tip="15분 주기를 기다리지 않고 지금 KISA 공지를 수집합니다.">↻ 지금 수집</button>
     </div>
 
@@ -36,8 +37,10 @@
     <!-- 이슈 현황 -->
     <section id="tab-issues" class="tab">
       <div class="page-head">
-        <div><h2>이슈 현황</h2><p>조치가 필요한 항목을 심각도와 CVSS 점수가 높은 순서로 표시합니다.</p></div>
+        <div><h2>이슈 현황</h2></div>
         <div class="btns">
+          <span id="lastRefresh" class="muted refresh-time" data-tip="이슈 현황 수치를 마지막으로 갱신한 시각입니다."></span>
+          <button type="button" id="refreshIssues" class="ghost bordered" data-tip="시스템 설정·공지 매칭·CVSS 심각도를 다시 계산하고 최신 수치를 불러옵니다.">↻ 갱신</button>
           <div class="menu">
             <button type="button" class="secondary" data-menu data-tip="보고서 복사, 파일 내보내기, 보고서 양식 설정">보고서 · 내보내기 ▾</button>
             <div class="menu-pop" hidden>
@@ -76,12 +79,21 @@
       </div>
 
       <div class="stats">
-        <article class="warn-stat" data-tip="이슈가 있는 기술을 하나 이상 가진 시스템 수"><span>이슈 시스템</span><strong id="stSys">-</strong></article>
-        <article class="warn-stat" data-tip="업데이트할 버전(자동 계산 또는 직접 지정)이 있고 아직 완료되지 않은 기술 수"><span>업데이트 필요</span><strong id="stUpd">-</strong></article>
-        <article class="urgent" data-tip="처리되지 않은 관련 공지 중 심각도가 '긴급' 또는 '높음'인 공지 수"><span>긴급·높음 공지</span><strong id="stUrgent">-</strong></article>
-        <article data-tip="아래 목록에 남아 있는 관련 공지 수 (아직 처리하지 않은 시스템이 하나라도 있으면 포함, 여러 시스템에 걸려도 1건)"><span>미처리 관련 공지</span><strong id="stPost">-</strong></article>
-        <article data-tip="모든 시스템에 등록된 기술 수"><span>등록 기술</span><strong id="stTech">-</strong></article>
+        <article class="warn-stat" data-stat-filter="all" data-tip="조치 항목(업데이트 필요 또는 미처리 관련 공지)이 1개 이상 있는 시스템 수. 클릭하면 전체 항목을 봅니다.">
+          <span>이슈 시스템</span><strong id="stSys">-</strong><small class="stat-sub" id="stSysSub">&nbsp;</small>
+        </article>
+        <article class="warn-stat" data-stat-filter="update" data-tip="업데이트할 버전(자동 계산 또는 직접 지정)이 있는 조치 항목 수. 클릭하면 업데이트 필요 항목만 필터링합니다.">
+          <span>업데이트 필요</span><strong id="stUpd">-</strong><small class="stat-sub" id="stUpdSub">&nbsp;</small>
+        </article>
+        <article data-stat-filter="posts" data-tip="아래 조치 항목들에 연결된 미처리 관련 KISA 공지의 고유 건수(여러 시스템에 걸려도 1건). 클릭하면 보안공지 탭으로 이동합니다.">
+          <span>미처리 관련 공지</span><strong id="stPost">-</strong><small class="stat-sub" id="stPostSub">&nbsp;</small>
+        </article>
+        <article data-stat-filter="systems" data-tip="모든 시스템에 등록된 총 기술 수. 클릭하면 시스템 관리 탭으로 이동합니다.">
+          <span>등록 기술</span><strong id="stTech">-</strong><small class="stat-sub" id="stTechSub">&nbsp;</small>
+        </article>
       </div>
+
+      <div id="cvssBar" class="cvss-bar" hidden></div>
 
       <div id="newAlertBox" class="new-box" hidden></div>
 
