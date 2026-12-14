@@ -1,4 +1,6 @@
 import nodemailer from "nodemailer";
+import { computeSeverity, severityLabel } from "./severity.js";
+import { getCveScores } from "./db.js";
 
 function configured() {
   return Boolean(process.env.SMTP_HOST && process.env.MAIL_TO && process.env.MAIL_FROM);
@@ -20,6 +22,13 @@ export async function sendAlert(post) {
     } : undefined
   });
 
+  // 메일 발송 시점의 심각도 (NVD 점수가 캐시에 있으면 사용, 없으면 KISA 본문 CVSS 또는 키워드 추정)
+  const sev = computeSeverity(post, getCveScores(post.cves || []));
+  const sevText = sev.severity
+    ? `${severityLabel(sev.severity)}${sev.score ? ` (CVSS ${sev.score})` : ""}${sev.source === "keyword" ? " - 추정" : ""}`
+    : "미분류";
+  const subjectTag = sev.severity === "critical" || sev.severity === "high" ? `[${severityLabel(sev.severity)}] ` : "";
+
   const techText = post.matches.map(t =>
     `- ${t.name}${t.version ? ` (등록 버전: ${t.version})` : ""}${t.environment ? ` / ${t.environment}` : ""}`
   ).join("\n");
@@ -27,12 +36,13 @@ export async function sendAlert(post) {
   await transporter.sendMail({
     from: process.env.MAIL_FROM,
     to: process.env.MAIL_TO.split(",").map(x => x.trim()).filter(Boolean),
-    subject: `[Security Watch] KISA 관련 보안공지: ${post.title}`,
+    subject: `[Security Watch] ${subjectTag}KISA 관련 보안공지: ${post.title}`,
     text: [
       "KISA 보안공지에서 등록 기술과 일치하는 키워드가 발견되었습니다.",
       "",
       `제목: ${post.title}`,
       `게시일: ${post.publishedAt || "확인 필요"}`,
+      `심각도: ${sevText}${sev.detail ? ` / 근거: ${sev.detail}` : ""}`,
       `관련 기술:\n${techText}`,
       "",
       "주의: 키워드 일치 결과이며 실제 취약 여부를 확정한 것이 아닙니다.",

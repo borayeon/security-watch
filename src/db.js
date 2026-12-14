@@ -43,18 +43,36 @@ export async function initDb() {
       key TEXT PRIMARY KEY,
       value TEXT
     );
+    CREATE TABLE IF NOT EXISTS cve_scores (
+      cve TEXT PRIMARY KEY,
+      score REAL,
+      severity TEXT,
+      version TEXT,
+      vector TEXT,
+      fetched_at TEXT NOT NULL
+    );
   `);
   const cols = new Set((db.exec("PRAGMA table_info(posts)")[0]?.values || []).map(r => r[1]));
   if (!cols.has("cves")) db.run("ALTER TABLE posts ADD COLUMN cves TEXT DEFAULT '[]'");
   if (!cols.has("extracted_versions")) db.run("ALTER TABLE posts ADD COLUMN extracted_versions TEXT DEFAULT '[]'");
   if (!cols.has("detail_fetched_at")) db.run("ALTER TABLE posts ADD COLUMN detail_fetched_at TEXT");
   if (!cols.has("action_date")) db.run("ALTER TABLE posts ADD COLUMN action_date TEXT");
+  if (!cols.has("severity")) db.run("ALTER TABLE posts ADD COLUMN severity TEXT DEFAULT ''");
+  if (!cols.has("severity_score")) db.run("ALTER TABLE posts ADD COLUMN severity_score REAL");
+  if (!cols.has("severity_source")) db.run("ALTER TABLE posts ADD COLUMN severity_source TEXT DEFAULT ''");
+  if (!cols.has("severity_detail")) db.run("ALTER TABLE posts ADD COLUMN severity_detail TEXT DEFAULT ''");
   saveDb();
 }
 
 export function saveDb() {
   if (!db) return;
   writeFileAtomic(dbFile, Buffer.from(db.export()));
+}
+
+export function getSqliteVersion() {
+  if (!db) return "";
+  try { return String(db.exec("SELECT sqlite_version()")[0]?.values[0]?.[0] || ""); }
+  catch { return ""; }
 }
 
 export function getMeta(key) {
@@ -155,7 +173,7 @@ export function recomputeMatches(matchFn) {
 
 const likeEsc = (s) => s.replace(/[\\%_]/g, "\\$&");
 
-export function listPosts({ q = "", relevance = "all", status = "all", limit = 500 } = {}) {
+export function listPosts({ q = "", relevance = "all", status = "all", severity = "all", limit = 500 } = {}) {
   const conditions = [];
   const params = [];
   // 공백으로 나눈 단어가 모두 (제목 / 본문 / 관련 기술 / CVE) 중 어딘가에 있어야 함, 대소문자 무시
@@ -166,6 +184,8 @@ export function listPosts({ q = "", relevance = "all", status = "all", limit = 5
   }
   if (relevance !== "all") { conditions.push("relevance = ?"); params.push(relevance); }
   if (status !== "all") { conditions.push("status = ?"); params.push(status); }
+  if (severity === "none") conditions.push("COALESCE(severity, '') = ''");
+  else if (severity !== "all") { conditions.push("severity = ?"); params.push(severity); }
   const limitNum = Number(limit);
   const limitClause = Number.isFinite(limitNum) && limitNum > 0 ? " LIMIT ?" : "";
   if (limitClause) params.push(Math.floor(limitNum));
@@ -193,7 +213,81 @@ export function getStats() {
   return {
     total: scalar("SELECT COUNT(*) FROM posts"),
     related: scalar("SELECT COUNT(*) FROM posts WHERE relevance='matched'"),
-    pending: scalar("SELECT COUNT(*) FROM posts WHERE relevance='matched' AND status='미확인'"),
-    notified: scalar("SELECT COUNT(*) FROM posts WHERE notified_at IS NOT NULL")
+    pending: scalar("SELECT COUNT(*) FROM posts WHERE relevance='matched' AND status IN ('미확인','확인 중','조치 필요')"),
+    notified: scalar("SELECT COUNT(*) FROM posts WHERE notified_at IS NOT NULL"),
+    urgent: scalar("SELECT COUNT(*) FROM posts WHERE relevance='matched' AND status IN ('미확인','확인 중','조치 필요') AND severity IN ('critical','high')")
   };
+}
+
+/* ───────── 심각도 (CVSS) ───────── */
+const NOT_FOUND_RETRY_MS = 7 * 24 * 3600 * 1000; // NVD에 점수가 아직 없던 CVE는 7일 뒤 다시 조회
+
+export function getCveScores(cves = []) {
+  const map = new Map();
+  const list = [...new Set(cves)].filter(Boolean);
+  for (let i = 0; i < list.length; i += 200) {
+    const chunk = list.slice(i, i + 200);
+    const stmt = db.prepare(`SELECT cve, score, severity, version, vector FROM cve_scores WHERE cve IN (${chunk.map(() => "?").join(",")})`);
+    stmt.bind(chunk);
+    while (stmt.step()) {
+      const r = stmt.getAsObject();
+      if (r.score !== null && r.score !== undefined) map.set(r.cve, r);
+    }
+    stmt.free();
+  }
+  return map;
+}
+
+export function upsertCveScore(cve, { score = null, severity = "", version = "", vector = "" } = {}) {
+  db.run(`INSERT INTO cve_scores(cve, score, severity, version, vector, fetched_at) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(cve) DO UPDATE SET score=excluded.score, severity=excluded.severity, version=excluded.version,
+      vector=excluded.vector, fetched_at=excluded.fetched_at`,
+    [cve, score, severity || "", version || "", vector || "", new Date().toISOString()]);
+  saveDb();
+}
+
+// 아직 조회하지 않았거나, 점수가 없어서 재조회 시점이 지난 CVE (최근 공지 우선)
+export function listCvesWithoutScore(limit = 40) {
+  const rows = db.exec("SELECT cves FROM posts ORDER BY COALESCE(published_at, first_seen_at) DESC")[0]?.values || [];
+  const known = new Map();
+  for (const [cve, score, fetchedAt] of db.exec("SELECT cve, score, fetched_at FROM cve_scores")[0]?.values || []) {
+    known.set(cve, { score, fetchedAt });
+  }
+  const out = [];
+  const seen = new Set();
+  const now = Date.now();
+  for (const [raw] of rows) {
+    let list = [];
+    try { list = JSON.parse(raw || "[]"); } catch { list = []; }
+    for (const cve of list) {
+      if (seen.has(cve)) continue;
+      seen.add(cve);
+      const k = known.get(cve);
+      if (k && (k.score !== null || now - Date.parse(k.fetchedAt) < NOT_FOUND_RETRY_MS)) continue;
+      out.push(cve);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
+export function listPostsForSeverity() {
+  const rows = db.exec("SELECT id, title, content, cves FROM posts")[0]?.values || [];
+  return rows.map(([id, title, content, cves]) => {
+    let list = [];
+    try { list = JSON.parse(cves || "[]"); } catch { list = []; }
+    return { id, title, content, cves: list };
+  });
+}
+
+export function updatePostSeverities(items = []) {
+  if (!items.length) return 0;
+  db.run("BEGIN");
+  for (const it of items) {
+    db.run("UPDATE posts SET severity = ?, severity_score = ?, severity_source = ?, severity_detail = ? WHERE id = ?",
+      [it.severity || "", it.score ?? null, it.source || "", it.detail || "", it.id]);
+  }
+  db.run("COMMIT");
+  saveDb();
+  return items.length;
 }

@@ -7,7 +7,58 @@ const todayStr = () => { const d = new Date(), p = n => String(n).padStart(2, "0
 const toDateVal = (v) => { if (!v) return ""; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v; const d = new Date(v); if (isNaN(d)) return ""; const p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 const enc = encodeURIComponent;
 const STATUSES = ["미확인", "확인 중", "조치 필요", "조치 완료", "영향 없음"];
-const needs = (t) => !!(t.targetVersion || "").trim() && t.targetVersion.trim() !== (t.currentVersion || "").trim();
+
+/* 심각도: 긴급(CVSS 9.0+) / 높음(7.0+) / 중간(4.0+) / 낮음 */
+const SEV = { critical: "긴급", high: "높음", medium: "중간", low: "낮음" };
+const SEV_SOURCE = { nvd: "NVD CVSS", kisa: "KISA 본문 CVSS", keyword: "키워드 추정" };
+const sevOf = (p) => ({
+  key: p.severity || "",
+  score: p.severityScore ?? p.severity_score ?? null,
+  source: p.severitySource || p.severity_source || "",
+  detail: p.severityDetail || p.severity_detail || ""
+});
+function sevText(p) {
+  const v = sevOf(p);
+  if (!SEV[v.key]) return "미분류";
+  return `${SEV[v.key]}${v.score ? ` (CVSS ${v.score})` : ""}${v.source === "keyword" ? " - 추정" : ""}`;
+}
+function sevBadge(p) {
+  const v = sevOf(p);
+  if (!SEV[v.key]) return `<span class="badge sev sev-none" data-tip="CVE 점수나 취약점 유형 정보가 없어 심각도를 분류하지 못했습니다.">미분류</span>`;
+  const est = v.source === "keyword";
+  const tip = `심각도 ${SEV[v.key]} · 근거: ${v.detail || SEV_SOURCE[v.source] || "-"}${est ? " (CVSS 점수가 없어 취약점 유형으로 추정)" : ""}`;
+  return `<span class="badge sev sev-${v.key}${est ? " est" : ""}" data-tip="${esc(tip)}">${SEV[v.key]}${v.score ? ` ${esc(v.score)}` : ""}${est ? "?" : ""}</span>`;
+}
+const parseVer = (s) => { const m = String(s ?? "").match(/\d+(?:\.\d+)*/); return m ? m[0].split(".").map(Number) : null; };
+const cmpVer = (a, b) => {
+  const x = parseVer(a), y = parseVer(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+};
+const manualTarget = (t) => { const v = String(t.targetVersion || "").trim(); return v && v !== String(t.currentVersion || "").trim() ? v : ""; };
+// 업데이트할 버전: 직접 지정한 값 > KISA 공지 해결 버전으로 자동 계산한 값 (현재 버전보다 높을 때만)
+const effTarget = (t) => {
+  const m = manualTarget(t);
+  if (m) return m;
+  const auto = String(t.autoTarget || "").trim();
+  const cur = String(t.currentVersion || "").trim();
+  if (!auto || auto === cur) return "";
+  if (cur) {
+    const c = cmpVer(auto, cur);
+    if (c !== null && c <= 0) return "";
+  }
+  return auto;
+};
+const needs = (t) => !!effTarget(t);
+const SEV_ORDER = ["critical", "high", "medium", "low", ""];
+const sevRank = (k) => { const i = SEV_ORDER.indexOf(k || ""); return i < 0 ? SEV_ORDER.length : i; };
+const linkOf = (t) => t.advisoryLink || t.posts?.[0]?.link || "";
+const advOpen = new Set();   // 시스템 탭에서 '설정'을 펼친 기술
+const actOpen = new Set();   // 이슈 탭에서 공지 목록을 펼친 항목
 
 let data = [];      // 서버 상태 (이슈 포함)
 let edit = [];      // 시스템 탭 편집본
@@ -73,64 +124,185 @@ async function saveAll(silent = false) {
 function statusSelect(p) {
   return `<span class="post-ctrl"><input type="date" class="act-date" data-post-date="${esc(p.id)}" value="${esc(toDateVal(p.action_date))}" data-tip="조치 일자 (조치 완료·영향 없음 선택 시 오늘 날짜가 자동 기록되며 직접 수정 가능)"><select data-post="${esc(p.id)}" data-tip="공지 처리 상태. '조치 완료' 또는 '영향 없음'으로 바꾸면 이슈에서 빠집니다.">${STATUSES.map(s => `<option ${p.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></span>`;
 }
+// 펼친 공지 한 건: 이 시스템·기술에서만 처리하는 버튼 (공지 전체 상태는 보안공지 탭에서)
+function postRow(p, newIds, key, kind) {
+  const isNew = newIds.has(p.id);
+  const done = kind === "update" ? "" : `<button class="ghost small" data-post-ack="${esc(key)}|${esc(p.id)}|done" data-tip="이 시스템에서 이 공지 조치를 마쳤습니다.">조치 완료</button>`;
+  return `<div class="issue-post ${isNew ? "is-new" : ""}">
+    <div class="issue-post-top">
+      ${isNew ? `<span class="badge new">NEW</span>` : ""}
+      ${sevBadge(p)}
+      <a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${esc(p.title)}</a>
+      <span class="muted">${esc(fmtDate(p.published_at))}</span>
+      <span class="post-btns">${done}<button class="ghost small" data-post-ack="${esc(key)}|${esc(p.id)}|na" data-tip="이 시스템에는 해당하지 않는 공지입니다. (다른 시스템에는 그대로 남습니다)">영향 없음</button></span>
+    </div>
+    ${(p.cves?.length || p.versionHints?.length) ? `<div class="issue-hints">
+      ${(p.cves || []).map(c => `<span class="badge cve">${esc(c)}</span>`).join("")}
+      ${(p.versionHints || []).map(h => `<span class="hint">${esc(h)}</span>`).join("")}
+    </div>` : ""}
+  </div>`;
+}
+
+// 이슈 항목 1건(시스템 × 기술)의 상태와 해야 할 일
+function actionOf(t) {
+  const cur = t.currentVersion || "";
+  if (t.needsUpdate) {
+    const src = t.targetSource === "manual"
+      ? `<span class="src-tag" data-tip="시스템 관리에서 직접 지정한 버전">직접 지정</span>`
+      : `<span class="src-tag auto" data-tip="미처리 KISA 공지의 해결 버전 중 현재 버전과 같은 계열의 버전으로 자동 계산했습니다.">자동</span>`;
+    return { kind: "update", label: "업데이트 필요", text: `<span class="vflow">${esc(cur || "버전 미입력")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span>${src}` };
+  }
+  if (!cur) return { kind: "nover", label: "버전 입력 필요", text: `<span class="act-verb">현재 버전을 입력하면 업데이트 대상인지 자동으로 판단합니다.</span>` };
+  if (t.patched) return { kind: "patched", label: "이미 해결됨", text: `<span class="vflow ok">${esc(cur)}</span><span class="act-verb">해결 버전 이상을 사용 중입니다. 확인만 하면 됩니다.</span>` };
+  return { kind: "check", label: "영향 확인", text: `<span class="vflow">${esc(cur)}</span><span class="act-verb">공지에 해결 버전 정보가 없습니다. 원문을 보고 처리해 주세요.</span>` };
+}
+
+function actScoreBox(p) {
+  if (!p) return `<div class="act-sev"><b>—</b><small>미분류</small></div>`;
+  const v = sevOf(p);
+  const cls = SEV[v.key] ? `sev-${v.key}` : "";
+  const est = v.source === "keyword";
+  const tip = SEV[v.key]
+    ? `심각도 ${SEV[v.key]} · 근거: ${v.detail || SEV_SOURCE[v.source] || "-"}${est ? " (CVSS 점수가 없어 취약점 유형으로 추정)" : ""}`
+    : "CVE 점수나 취약점 유형 정보가 없어 심각도를 분류하지 못했습니다.";
+  const val = v.score ? esc(v.score) : (est ? "추정" : "—");
+  const sub = v.score ? "CVSS" : (SEV[v.key] || "미분류");
+  return `<div class="act-sev ${cls}${est ? " est" : ""}" data-tip="${esc(tip)}"><b>${val}</b><small>${sub}</small></div>`;
+}
+
+function itemButtons(s, t, a, isOpen) {
+  const key = `${s.id}|${t.id}`;
+  const n = t.posts.length;
+  const btns = [];
+  if (a.kind === "update") btns.push(`<button class="done" data-done="${esc(key)}" data-tip="실제 업데이트를 마친 뒤 누르세요. 확인 창에서 정리될 공지를 보여 드립니다.">업데이트 완료</button>`);
+  if (a.kind === "patched") btns.push(`<button class="done" data-item-ack="${esc(key)}|done" data-tip="관련 공지 ${n}건을 이 시스템에서 '조치 완료'로 정리합니다.">확인 완료</button>`);
+  if (a.kind === "check") btns.push(`<button class="done" data-item-ack="${esc(key)}|done" data-tip="조치를 마쳤으면 누르세요. 관련 공지 ${n}건이 이 시스템에서 정리됩니다.">조치 완료</button>`);
+  if (a.kind === "nover") btns.push(`<button class="secondary" data-open="${esc(s.id)}" data-tip="시스템 관리에서 현재 버전 입력">버전 입력</button>`);
+  if (n) btns.push(`<button class="ghost bordered" data-item-ack="${esc(key)}|na" data-tip="이 시스템에는 해당하지 않습니다. 관련 공지 ${n}건이 이 시스템에서만 정리됩니다.">영향 없음</button>`);
+  if (n) btns.push(`<button class="btn-toggle ${isOpen ? "on" : ""}" data-actopen="${esc(key)}" data-tip="관련 공지를 펼쳐 한 건씩 확인·처리">공지 ${n}건 ${isOpen ? "▴" : "▾"}</button>`);
+  return btns.join("");
+}
+
+// 최근 처리 내역 (되돌리기 가능)
+function recentActions() {
+  const out = [];
+  const since = Date.now() - 30 * 86400000;
+  const t0 = (v) => { const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + "T23:59:59" : v); return isNaN(d) ? 0 : d.getTime(); };
+  for (const s of data) for (const t of s.techs) {
+    (t.history || []).forEach((h, i, arr) => {
+      if (t0(h.at) < since) return;
+      out.push({ at: h.at, s, t, html: `<b>${esc(h.from || "?")} → ${esc(h.to)}</b> 업데이트 완료${h.acked?.length ? ` · 공지 ${h.acked.length}건 정리` : ""}`,
+        undo: i === arr.length - 1 && h.to === t.currentVersion ? `data-undo-update="${esc(s.id)}|${esc(t.id)}"` : "" });
+    });
+    const groups = new Map();
+    for (const h of t.handled || []) {
+      if (h.by !== "manual" || t0(h.at) < since) continue;
+      const g = groups.get(h.at + h.status) || { at: h.at, status: h.status, items: [] };
+      g.items.push(h); groups.set(h.at + h.status, g);
+    }
+    for (const g of groups.values()) {
+      out.push({ at: g.at, s, t, html: `<b>${g.status === "na" ? "영향 없음" : "조치 완료"}</b> · ${esc(g.items[0].title)}${g.items.length > 1 ? ` 외 ${g.items.length - 1}건` : ""}`,
+        undo: `data-unack="${esc(s.id)}|${esc(t.id)}|${esc(g.items.map(x => x.id).join(","))}"` });
+    }
+  }
+  return out.sort((a, b) => t0(b.at) - t0(a.at)).slice(0, 8);
+}
+
 function renderIssues() {
   const techs = data.flatMap(s => s.techs);
   const issueSys = data.filter(s => s.issueCount);
-  const unread = new Set(techs.flatMap(t => t.posts.filter(p => p.status === "미확인").map(p => p.id)));
-  $("stSys").textContent = issueSys.length;
-  $("stUpd").textContent = techs.filter(t => t.needsUpdate).length;
-  $("stPost").textContent = unread.size;
-  $("stTech").textContent = techs.length;
+  // 아래 목록에 남아 있는 공지(아직 처리하지 않은 시스템이 하나라도 있는 공지), 여러 시스템에 걸려도 1건
+  const openPosts = new Set(techs.flatMap(t => t.posts.map(p => p.id)));
+  const setStat = (id, val) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = val;
+    el.closest("article")?.classList.toggle("is-zero", Number(val) === 0);
+  };
+  setStat("stSys", issueSys.length);
+  setStat("stUpd", techs.filter(t => t.needsUpdate).length);
+  setStat("stPost", openPosts.size);
+  setStat("stTech", techs.length);
+  const urgent = new Set(techs.flatMap(t => t.posts.filter(p => p.severity === "critical" || p.severity === "high").map(p => p.id)));
+  setStat("stUrgent", urgent.size);
   const issueCount = techs.filter(t => t.issue).length;
   $("issueBadge").textContent = issueCount || "";
 
   if (!data.length) {
-    $("issues").innerHTML = `<div class="empty">등록된 시스템이 없습니다.<br><a href="#systems" data-goto="systems">시스템 탭</a>에서 시스템과 기술을 먼저 등록하세요.</div>`;
+    $("issues").innerHTML = `<div class="empty">등록된 시스템이 없습니다.<br><a href="#systems" data-goto="systems">시스템 관리</a>에서 시스템과 기술을 먼저 등록하세요.</div>`;
     return;
   }
   const newIds = getNewIds();
   renderNewBanner(newIds);
+
+  // 시스템 × 기술 단위의 조치 항목: 심각도 등급 → CVSS 점수 내림차순 → 조치 유형 → 공지 수 순
+  const items = data.flatMap(s => s.techs.filter(t => t.issue).map(t => ({ s, t, a: actionOf(t) })));
+  const kindRank = { update: 0, check: 1, nover: 2, patched: 3 };
+  const scoreOf = (t) => Number(t.maxSeverityScore ?? t.posts?.[0]?.severityScore ?? -1);
+  items.sort((x, y) => sevRank(x.t.maxSeverity) - sevRank(y.t.maxSeverity)
+    || scoreOf(y.t) - scoreOf(x.t)
+    || kindRank[x.a.kind] - kindRank[y.a.kind]
+    || y.t.posts.length - x.t.posts.length
+    || x.t.name.localeCompare(y.t.name));
+
+  const groupCounts = new Map();
+  for (const it of items) {
+    const g = it.t.maxSeverity || "";
+    groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
+  }
+
   const ok = data.filter(s => !s.issueCount).map(s => esc(s.name));
-  $("issues").innerHTML = (issueSys.length ? issueSys.map(s => `
-    <article class="card">
-      <div class="card-head">
-        <h3><a href="#systems" data-open="${esc(s.id)}" data-tip="시스템 탭에서 이 시스템 열기">${esc(s.name)}</a></h3>
-        <span class="badge warn">이슈 ${s.issueCount}</span>
-      </div>
-      ${s.techs.filter(t => t.issue).map(t => `
-        <div class="issue">
-          <div class="issue-main">
-            <strong>${esc(t.name)}</strong>
-            <span class="ver" data-tip="현재 버전 → 업데이트할 버전">${esc(t.currentVersion || "버전 미입력")}${t.needsUpdate ? ` → <b>${esc(t.targetVersion)}</b>` : ""}</span>
-            ${t.needsUpdate ? `<span class="badge warn">업데이트 필요</span>` : ""}
-            ${t.posts.length ? `<span class="badge info" data-tip="처리되지 않은 관련 KISA 공지 수">관련 공지 ${t.posts.length}</span>` : ""}
-            <span class="spacer"></span>
-            ${t.needsUpdate ? `<button class="done" data-done="${esc(s.id)}|${esc(t.id)}" data-tip="실제 업데이트를 마친 뒤 누르세요. 현재 버전이 업데이트 버전으로 바뀌고 이력이 남습니다.">업데이트 완료</button>` : ""}
-          </div>
-          ${t.posts.map(p => {
-            const isNew = newIds.has(p.id);
-            const stBadge = isNew
-              ? `<span class="badge new">NEW</span>`
-              : p.status === "미확인"
-                ? `<span class="badge unread">미확인</span>`
-                : `<span class="badge prog">${esc(p.status)}</span>`;
-            return `<div class="issue-post ${isNew ? "is-new" : ""}">
-              <div class="issue-post-top">
-                ${stBadge}
-                <a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${esc(p.title)}</a>
-                <span class="muted">${esc(fmtDate(p.published_at))}</span>
-                ${statusSelect(p)}
-              </div>
-              ${(p.cves?.length || p.versionHints?.length) ? `<div class="issue-hints">
-                ${(p.cves || []).map(c => `<span class="badge cve">${esc(c)}</span>`).join("")}
-                ${(p.versionHints || []).map(h => `<span class="hint">${esc(h)}</span>`).join("")}
-              </div>` : ""}
-            </div>`;
+  const summary = items.length
+    ? `<div class="act-toolbar">
+        <div class="act-toolbar-left">
+          <h3>조치 항목 ${items.length}건</h3>
+          <span class="act-toolbar-meta">관련 공지 ${openPosts.size}건</span>
+          ${SEV_ORDER.filter(k => k).map(k => {
+            const n = groupCounts.get(k) || 0;
+            return n ? `<span class="badge sev sev-${k}">${SEV[k]} ${n}</span>` : "";
           }).join("")}
-        </div>`).join("")}
-    </article>`).join("")
-    : `<div class="empty good">✓ 현재 조치가 필요한 시스템이 없습니다.</div>`)
-    + (ok.length ? `<p class="muted ok-line">이상 없음: ${ok.join(" · ")}</p>` : "");
+        </div>
+        <span class="act-toolbar-meta">시스템별 개별 처리 · 처리 후 되돌리기 가능</span>
+      </div>`
+    : "";
+
+  let lastGroup = null;
+  const rows = items.map(({ s, t, a }) => {
+    const key = `${s.id}|${t.id}`;
+    const g = t.maxSeverity || "";
+    const head = g !== lastGroup
+      ? `<div class="act-group sev-l-${g || "none"}"><span class="act-group-dot"></span><span>${g ? SEV[g] : "심각도 미분류"}</span><span class="act-group-cnt">${groupCounts.get(g)}건</span></div>` : "";
+    lastGroup = g;
+    const top = t.posts[0];
+    const isOpen = actOpen.has(key);
+    const hasNew = t.posts.some(p => newIds.has(p.id));
+    const stateTag = a.kind === "update" ? "" : `<span class="state st-${a.kind}">${a.label}</span>`;
+    return `${head}<div class="act sev-l-${g || "none"} ${hasNew ? "is-new" : ""}">
+      <div class="act-row">
+        ${actScoreBox(top)}
+        <div class="act-body">
+          <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}</div>
+          <div class="act-desc">${a.text}</div>
+          ${top ? `<button type="button" class="act-post-btn" data-actopen="${esc(key)}" data-tip="클릭하여 관련 공지 상세 ${isOpen ? "접기" : "펼치기"}"><span>${esc(top.title)}${t.posts.length > 1 ? ` 외 ${t.posts.length - 1}건` : ""}</span></button>` : ""}
+        </div>
+        <div class="act-btns">${itemButtons(s, t, a, isOpen)}</div>
+      </div>
+      ${isOpen ? `<div class="act-posts">${t.posts.map(p => postRow(p, newIds, key, a.kind)).join("")}</div>` : ""}
+    </div>`;
+  }).join("");
+
+  const recent = recentActions();
+  const recentHtml = recent.length ? `<h3 class="sec-title">최근 처리 <span class="muted small-note">최근 30일 · 잘못 눌렀다면 되돌리기</span></h3>
+    <div class="card recent">${recent.map(r => `<div class="recent-row">
+      <span class="muted recent-at">${esc(fmtDate(r.at))}</span>
+      <span class="recent-what"><strong>${esc(r.t.name)}</strong> <span class="act-sys">${esc(r.s.name)}</span> ${r.html}</span>
+      ${r.undo ? `<button class="ghost small" ${r.undo}>되돌리기</button>` : ""}
+    </div>`).join("")}</div>` : "";
+
+  $("issues").innerHTML = (items.length ? summary + `<div class="card act-list">${rows}</div>`
+    : `<div class="empty good">✓ 현재 조치가 필요한 항목이 없습니다.</div>`)
+    + (ok.length ? `<p class="muted ok-line">이상 없음: ${ok.join(" · ")}</p>` : "")
+    + recentHtml;
 }
 
 function renderNewBanner(newIds = getNewIds()) {
@@ -154,7 +326,7 @@ function renderNewBanner(newIds = getNewIds()) {
     ${items.map(({ post: p, targets }) => `
       <div class="new-item">
         <div class="new-main">
-          <a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener">${esc(p.title)}</a>
+          ${sevBadge(p)} <a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener">${esc(p.title)}</a>
           <div class="new-targets">영향 대상: <b>${esc(targets.join(" · "))}</b></div>
           ${(p.cves?.length || p.versionHints?.length) ? `<div class="issue-hints">
             ${(p.cves || []).map(c => `<span class="badge cve">${esc(c)}</span>`).join("")}
@@ -163,13 +335,27 @@ function renderNewBanner(newIds = getNewIds()) {
         </div>
         <div class="new-btns">
           <button type="button" class="small" data-ack="${esc(p.id)}|확인 중" data-tip="신규 알림을 끄고 '기존 진행 중(확인 중)'으로 옮깁니다.">확인 중으로 이동</button>
-          <button type="button" class="secondary small" data-ack="${esc(p.id)}|영향 없음" data-tip="우리 환경에 영향 없음으로 처리하고 오늘 조치 일자를 기록합니다.">영향 없음</button>
+          <button type="button" class="secondary small" data-ack="${esc(p.id)}|영향 없음" data-tip="모든 시스템에서 이 공지를 '영향 없음'으로 처리하고 오늘 조치 일자를 기록합니다.">전체 영향 없음</button>
           <button type="button" class="ghost small" data-ack-only="${esc(p.id)}" data-tip="상태는 그대로 두고 NEW 표시만 끕니다.">NEW 해제</button>
         </div>
       </div>`).join("")}`;
 }
 
 /* ───────── 시스템 탭 ───────── */
+function targetCell(t) {
+  const target = effTarget(t);
+  if (target) {
+    const manual = !!manualTarget(t);
+    return `<span class="tgt warn"><b>${esc(target)}</b><span class="src-tag ${manual ? "" : "auto"}">${manual ? "직접 지정" : "자동"}</span></span>`;
+  }
+  if (t.patched) return `<span class="tgt good" data-tip="관련 KISA 공지의 해결 버전 이상을 사용 중입니다.">✓ 해결 버전 사용 중</span>`;
+  if (!String(t.currentVersion || "").trim()) return `<span class="tgt muted" data-tip="현재 버전을 입력하면 관련 공지의 해결 버전과 비교해 자동으로 계산합니다.">현재 버전 입력 필요</span>`;
+  return `<span class="tgt muted" data-tip="관련 공지가 없거나 공지에 해결 버전 정보가 없습니다.">해결 버전 정보 없음</span>`;
+}
+function autoKeywordsOf(t) {
+  const skip = new Set([String(t.name || "").toLowerCase(), ...(t.aliases || []).map(a => String(a).toLowerCase())]);
+  return (t.keywords || []).filter(k => !skip.has(k));
+}
 function renderSystems() {
   if (!edit.length) {
     $("systems").innerHTML = `<div class="empty">아직 시스템이 없습니다. <b>+ 시스템 추가</b>로 시작하세요.<br><span class="muted">예: 클라우드 운영 서버, 내부 운영 서버, 개발 PC</span></div>`;
@@ -194,29 +380,51 @@ function renderSystems() {
           <button class="ghost danger" data-delsys="${si}" data-tip="이 시스템과 하위 기술을 모두 삭제합니다. (저장 시 반영)">시스템 삭제</button>
         </div>
         <div class="trow thead">
-          <span data-tip="소프트웨어/제품 이름. 이 이름으로 KISA 공지를 검색합니다.">기술</span>
-          <span data-tip="같은 제품의 다른 표기 (쉼표로 구분). 예: postgres">검색 키워드</span>
+          <span data-tip="소프트웨어/제품 이름. 이 이름(과 자동 키워드)으로 KISA 공지를 찾습니다.">기술</span>
           <span data-tip="지금 사용 중인 버전">현재 버전</span>
-          <span data-tip="KISA 권고에 따라 올려야 할 버전. 입력하면 이슈로 표시됩니다.">업데이트할 버전</span>
-          <span data-tip="마지막 업데이트 조치 일자. 직접 수정 후 저장할 수 있습니다.">조치 일자</span>
-          <span data-tip="근거 KISA 공지 주소 (보고서 참고 자료에 사용)">KISA 링크</span>
+          <span data-tip="관련 KISA 공지의 해결 버전으로 자동 계산됩니다. 직접 지정하려면 '설정'을 여세요.">업데이트할 버전</span>
           <span></span>
         </div>
-        ${s.techs.map((t, ti) => `
-          <div class="trow ${isIssue(t) ? "issue-row" : ""}">
+        ${s.techs.map((t, ti) => {
+          const key = t.id;
+          const adv = advOpen.has(key);
+          const autoKw = autoKeywordsOf(t);
+          const target = effTarget(t);
+          return `<div class="tech ${isIssue(t) ? "issue-row" : ""}">
+          <div class="trow">
             <input data-s="${si}" data-t="${ti}" data-f="name" value="${esc(t.name)}" autocomplete="off" placeholder="예: PostgreSQL (입력 시 KISA 추천)">
-            <input data-s="${si}" data-t="${ti}" data-f="aliases" value="${esc((t.aliases || []).join(", "))}" placeholder="예: postgres">
-            <input data-s="${si}" data-t="${ti}" data-f="currentVersion" value="${esc(t.currentVersion)}" placeholder="현재">
-            <input data-s="${si}" data-t="${ti}" data-f="targetVersion" value="${esc(t.targetVersion)}" placeholder="업데이트">
-            <input type="date" data-s="${si}" data-t="${ti}" data-f="updatedAt" value="${esc(toDateVal(t.updatedAt))}" data-tip="최근 조치 일자 (수정 후 저장)">
-            <input data-s="${si}" data-t="${ti}" data-f="advisoryLink" value="${esc(t.advisoryLink)}" placeholder="https://www.boho.or.kr/...">
+            <input data-s="${si}" data-t="${ti}" data-f="currentVersion" value="${esc(t.currentVersion)}" placeholder="예: 16.4">
+            <span class="tgt-cell">${targetCell(t)}</span>
             <span class="row-actions">
-              <button class="done small" data-done="${esc(s.id)}|${esc(t.id)}" ${needs(t) ? "" : "disabled"} data-tip="업데이트를 마쳤으면 누르세요. 현재 버전이 갱신됩니다. (업데이트할 버전이 있어야 활성화)">완료</button>
-              ${edit.length > 1 ? `<select data-move="${si}|${ti}" data-tip="다른 시스템으로 이동"><option value="">이동</option>${edit.map((o, oi) => oi === si ? "" : `<option value="${oi}">${esc(o.name)}</option>`).join("")}</select>` : ""}
+              <button class="done small" data-done="${esc(s.id)}|${esc(t.id)}" ${needs(t) ? "" : "hidden"} data-tip="업데이트를 마쳤으면 누르세요. 현재 버전이 ${esc(target || "업데이트할 버전")}(으)로 갱신됩니다.">완료</button>
+              <button class="ghost small ${adv ? "on" : ""}" data-adv="${esc(key)}" data-tip="검색 키워드, 버전 직접 지정, 조치 일자, KISA 링크 (선택 사항)">설정 ${adv ? "▴" : "▾"}</button>
               <button class="ghost danger small" data-deltech="${si}|${ti}" data-tip="이 기술 삭제 (저장 시 반영)">삭제</button>
             </span>
-          </div>`).join("")}
-        <button class="secondary small" data-addtech="${si}" data-tip="이 시스템에 기술을 추가합니다.">+ 기술 추가</button>
+          </div>
+          ${adv ? `<div class="tadv">
+            <label>추가 검색 키워드
+              <input data-s="${si}" data-t="${ti}" data-f="aliases" value="${esc((t.aliases || []).join(", "))}" placeholder="쉼표로 구분 (보통은 비워두세요)">
+              <small>${autoKw.length ? `자동 적용 중: ${esc(autoKw.join(", "))}` : "기술명으로 자동 검색합니다."}</small>
+            </label>
+            <label>업데이트할 버전 직접 지정
+              <input data-s="${si}" data-t="${ti}" data-f="targetVersion" value="${esc(t.targetVersion)}" placeholder="${esc(t.autoTarget ? `비워두면 자동 (${t.autoTarget})` : "비워두면 자동 계산")}">
+              <small>자동 계산 값을 무시하고 싶을 때만 입력</small>
+            </label>
+            <label>최근 조치 일자
+              <input type="date" data-s="${si}" data-t="${ti}" data-f="updatedAt" value="${esc(toDateVal(t.updatedAt))}">
+              <small>업데이트 완료 시 자동 기록</small>
+            </label>
+            <label>KISA 링크
+              <input data-s="${si}" data-t="${ti}" data-f="advisoryLink" value="${esc(t.advisoryLink)}" placeholder="비워두면 관련 공지 링크 사용">
+              <small>보고서 참고 자료에 사용</small>
+            </label>
+            ${edit.length > 1 ? `<label>다른 시스템으로 이동
+              <select data-move="${si}|${ti}"><option value="">선택</option>${edit.map((o, oi) => oi === si ? "" : `<option value="${oi}">${esc(o.name)}</option>`).join("")}</select>
+            </label>` : ""}
+          </div>` : ""}
+        </div>`;
+        }).join("")}
+        <button class="secondary small" data-addtech="${si}" data-tip="이 시스템에 기술을 추가합니다. 기술명과 현재 버전만 입력하면 됩니다.">+ 기술 추가</button>
       </div>` : ""}
     </article>`;
   }).join("");
@@ -232,9 +440,12 @@ document.addEventListener("input", (e) => {
   obj[f] = f === "aliases" ? el.value.split(",").map(x => x.trim()).filter(Boolean) : el.value;
   setDirty(true);
   if (isTech && (f === "currentVersion" || f === "targetVersion")) {
-    const row = el.closest(".trow");
-    row.querySelector("[data-done]").disabled = !needs(obj);
+    const row = el.closest(".tech");
+    const doneBtn = row.querySelector("[data-done]");
+    if (doneBtn) doneBtn.hidden = !needs(obj);
     row.classList.toggle("issue-row", needs(obj));
+    const cell = row.querySelector(".tgt-cell");
+    if (cell) cell.innerHTML = targetCell(obj);
     const postCount = new Map(data.flatMap(x => x.techs).map(t => [t.id, t.posts.length]));
     const cnt = s.techs.filter(t => needs(t) || (postCount.get(t.id) || 0) > 0).length;
     const badge = el.closest(".sys")?.querySelector(".sys-head .badge");
@@ -246,21 +457,24 @@ document.addEventListener("input", (e) => {
 });
 
 let pendingDone = null;
-function complete(sid, tid) {
-  const list = dirty ? edit : data;
-  const t = list.find(s => s.id === sid)?.techs.find(x => x.id === tid);
-  if (!t) {
-    if (dirty) alert("시스템 탭에 저장되지 않은 변경사항이 있어 해당 기술을 찾을 수 없습니다. 먼저 변경사항을 저장하거나 확인해 주세요.");
-    return;
-  }
-  if (!needs(t)) {
-    alert("업데이트할 버전이 없거나 현재 버전과 같습니다.");
-    return;
-  }
-  pendingDone = { sid, tid, name: t.name };
-  $("doneInfo").textContent = `${t.name}: ${t.currentVersion || "-"} → ${t.targetVersion}`;
-  $("doneDate").value = todayStr();
-  $("doneModal").showModal();
+async function complete(sid, tid) {
+  try {
+    if (dirty) {
+      if (!confirm("시스템 관리에 저장하지 않은 변경 사항이 있습니다. 저장한 뒤 진행할까요?")) return;
+      await saveAll(true);
+    }
+    const t = data.find(s => s.id === sid)?.techs.find(x => x.id === tid);
+    const sys = data.find(s => s.id === sid);
+    if (!t) return;
+    const plan = await api(`/api/systems/${enc(sid)}/techs/${enc(tid)}/complete`);
+    pendingDone = { sid, tid, name: t.name };
+    $("doneInfo").innerHTML = `<b>${esc(t.name)}</b> · ${esc(sys?.name || "")}<br><span class="vflow">${esc(plan.from || "버전 미입력")} <i>→</i> <b>${esc(plan.target)}</b></span>`;
+    const li = (list) => list.map(p => `<li>${esc(p.title)}</li>`).join("");
+    $("donePlan").innerHTML = (plan.close.length ? `<p class="plan-ok">이 시스템에서 '조치 완료'로 정리되는 공지 ${plan.close.length}건</p><ul>${li(plan.close)}</ul>` : `<p class="muted">정리되는 공지가 없습니다.</p>`)
+      + (plan.remain.length ? `<p class="plan-warn">더 높은 버전이 필요해 남는 공지 ${plan.remain.length}건</p><ul>${li(plan.remain)}</ul>` : "");
+    $("doneDate").value = todayStr();
+    $("doneModal").showModal();
+  } catch (err) { alert("처리 실패: " + err.message); }
 }
 $("doneCancel").addEventListener("click", () => { pendingDone = null; $("doneModal").close(); });
 $("doneForm").addEventListener("submit", async (e) => {
@@ -271,16 +485,50 @@ $("doneForm").addEventListener("submit", async (e) => {
   $("doneModal").close();
   pendingDone = null;
   try {
-    if (dirty) await saveAll(true);
     const updated = await api(`/api/systems/${enc(sid)}/techs/${enc(tid)}/complete`, {
       method: "POST", body: JSON.stringify({ actionDate })
     });
     setDirty(false);
     applyServerSystems(updated, { forceRender: true });
     loadStats(); loadPosts();
-    note(`${name} 업데이트 완료 (${actionDate})`);
+    const t = updated.find(x => x.id === sid)?.techs.find(x => x.id === tid);
+    const h = t?.history?.at(-1);
+    noteUndo(`${name} ${h?.from || "?"} → ${h?.to} 업데이트 완료${h?.acked?.length ? ` · 공지 ${h.acked.length}건 정리` : ""}`, () => undoUpdate(sid, tid, name));
   } catch (err) { alert("처리 실패: " + err.message); }
 });
+async function undoUpdate(sid, tid, name = "") {
+  try {
+    if (dirty) {
+      if (!confirm("시스템 관리에 저장하지 않은 변경 사항이 있습니다. 저장한 뒤 되돌릴까요?")) return;
+      await saveAll(true);
+    }
+    const updated = await api(`/api/systems/${enc(sid)}/techs/${enc(tid)}/undo`, { method: "POST", body: "{}" });
+    applyServerSystems(updated, { forceRender: true });
+    loadStats(); if (!$("tab-posts").hidden) loadPosts();
+    note(`${name || "업데이트"} 완료 처리를 되돌렸습니다.`);
+  } catch (err) { alert("되돌리기 실패: " + err.message); }
+}
+// 이 시스템·기술에서만 공지 처리 (postIds 생략 시 미처리 공지 전체)
+async function ackItem(sid, tid, status, postIds) {
+  const t = data.find(s => s.id === sid)?.techs.find(x => x.id === tid);
+  try {
+    const r = await api(`/api/systems/${enc(sid)}/techs/${enc(tid)}/ack`, {
+      method: "POST", body: JSON.stringify({ status, ...(postIds ? { postIds } : {}) })
+    });
+    r.acked.forEach(clearNewId);
+    applyServerSystems(r.systems, { forceRender: true });
+    loadStats(); if (!$("tab-posts").hidden) loadPosts();
+    noteUndo(`${t?.name || ""}: 공지 ${r.acked.length}건 '${status === "na" ? "영향 없음" : "조치 완료"}' 처리`, () => unackItem(sid, tid, r.acked));
+  } catch (err) { alert("처리 실패: " + err.message); }
+}
+async function unackItem(sid, tid, postIds) {
+  try {
+    const updated = await api(`/api/systems/${enc(sid)}/techs/${enc(tid)}/unack`, { method: "POST", body: JSON.stringify({ postIds }) });
+    applyServerSystems(updated, { forceRender: true });
+    loadStats(); if (!$("tab-posts").hidden) loadPosts();
+    note(`처리를 되돌렸습니다. (공지 ${postIds.length}건)`);
+  } catch (err) { alert("되돌리기 실패: " + err.message); }
+}
 
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("button, a");
@@ -309,6 +557,12 @@ document.addEventListener("click", async (e) => {
     document.querySelector(`[data-toggle="${CSS.escape(d.open)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   else if (d.toggle) { open.has(d.toggle) ? open.delete(d.toggle) : open.add(d.toggle); renderSystems(); }
+  else if (d.actopen) { actOpen.has(d.actopen) ? actOpen.delete(d.actopen) : actOpen.add(d.actopen); renderIssues(); }
+  else if (d.adv) { advOpen.has(d.adv) ? advOpen.delete(d.adv) : advOpen.add(d.adv); renderSystems(); }
+  else if (d.itemAck) { const [sid, tid, st] = d.itemAck.split("|"); await ackItem(sid, tid, st); }
+  else if (d.postAck) { const [sid, tid, pid, st] = d.postAck.split("|"); await ackItem(sid, tid, st, [pid]); }
+  else if (d.undoUpdate) { const [sid, tid] = d.undoUpdate.split("|"); await undoUpdate(sid, tid); }
+  else if (d.unack) { const [sid, tid, ids] = d.unack.split("|"); await unackItem(sid, tid, ids.split(",")); }
   else if (d.done) { const [sid, tid] = d.done.split("|"); complete(sid, tid); }
   else if (d.addtech) {
     const si = Number(d.addtech);
@@ -438,18 +692,18 @@ function applySuggest(i) {
   if (!it || !sugInput) return;
   const si = Number(sugInput.dataset.s), ti = Number(sugInput.dataset.t);
   const tech = edit[si]?.techs[ti];
-  const row = sugInput.closest(".trow");
+  const row = sugInput.closest(".tech");
   if (!tech || !row) return;
 
   tech.name = it.name;
   sugInput.value = it.name;
   if (!tech.aliases?.length && it.aliases?.length) {
     tech.aliases = [...it.aliases];
-    row.querySelector('[data-f="aliases"]').value = it.aliases.join(", ");
+    const al = row.querySelector('[data-f="aliases"]'); if (al) al.value = it.aliases.join(", ");
   }
   if (!tech.advisoryLink && it.advisoryLink) {
     tech.advisoryLink = it.advisoryLink;
-    row.querySelector('[data-f="advisoryLink"]').value = it.advisoryLink;
+    const lk = row.querySelector('[data-f="advisoryLink"]'); if (lk) lk.value = it.advisoryLink;
   }
   setDirty(true);
   hideSuggest();
@@ -497,7 +751,7 @@ $("syncCatalog").addEventListener("click", async () => {
     const r = await api("/api/catalog/sync", { method: "POST" });
     note(`KISA 추천 목록 갱신 완료 (공지 ${r.count}건 / 추천 기술 ${r.total}개)`);
   } catch (err) { alert("추천 목록 갱신 실패: " + err.message); }
-  finally { b.disabled = false; b.textContent = "KISA 추천 갱신"; }
+  finally { b.disabled = false; b.textContent = "KISA 추천 목록 갱신"; }
 });
 
 /* ───────── 텍스트 / GPT 결과 일괄 등록 ───────── */
@@ -751,27 +1005,33 @@ $("csvFile").addEventListener("change", async () => {
 /* ───────── 보고서 설정 · 복사 · 내보내기 ───────── */
 const DEFAULT_TEMPLATE = `안녕하십니까
 [작성자명] 연구원입니다.
+
 KISA 보호나라에 게시된 보안 업데이트 권고와 관련하여 운영 환경의 적용 대상 및 보안 조치 진행 현황을 정리하였습니다.
+
 1. Microsoft 정기 보안 업데이트 권고
-공지일: 2026.00.00.
-주요 내용: Microsoft 제품의 보안 취약점 개선
-주요 영향: 권한 상승, 원격 코드 실행, 서비스 거부 등
-주요 점검 대상:
-클라우드 운영 서버: Windows Server 2022
-내부 운영 서버: Windows Server 2019
-조치 사항: 정기점검 간 OS 보안 업데이트 진행
-2. 기타 보안 업데이트 조치 현황
-GPU 드라이버 (워크스테이션): 550.54 -> 551.86 업데이트 완료
-PostgreSQL 내부 테스트 DB: 보안 업데이트 완료
-PostgreSQL 운영 DB: 업데이트 미적용 (추후 정기 점검 간 업데이트)
+- 공지일: 2026.00.00.
+- 주요 내용: Microsoft 제품의 보안 취약점 개선
+- 주요 영향: 권한 상승, 원격 코드 실행, 서비스 거부 등
+- 주요 점검 대상:
+    - 클라우드 운영 서버: Windows Server 2022
+    - 내부 운영 서버: Windows Server 2019
+    - 조치 사항: 정기점검 간 OS 보안 업데이트 진행
+
+2. 최근 보안 업데이트 조치 현황
+- GPU 드라이버 (워크스테이션): 550.54 -> 551.86 업데이트 완료(12월 12일)
+- PostgreSQL 내부 테스트 DB: 보안 업데이트 완료(12월 15일)
+- PostgreSQL 운영 DB: 업데이트 미적용 (추후 정기 점검 간 업데이트)
+
 참고 자료
-[KISA Microsoft 정기 보안 업데이트 권고](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020)
-[KISA PostgreSQL 보안 업데이트 권고](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020)
+- [KISA Microsoft 정기 보안 업데이트 권고](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020)
+- [KISA PostgreSQL 보안 업데이트 권고](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020)
+
 이상입니다.
 [작성자명] 드림`;
 
 const AUTHOR_KEY = "sw-author";
-const TPL_KEY = "sw-template";
+// v2: 2026-12 보고서 양식 개편 (이전 키에 저장된 예전 양식 대신 새 기본 양식 사용)
+const TPL_KEY = "sw-template-v2";
 const getAuthor = () => ($("authorName")?.value || localStorage.getItem(AUTHOR_KEY) || "").trim();
 const getTemplate = () => {
   const raw = $("tplBox")?.value || localStorage.getItem(TPL_KEY) || DEFAULT_TEMPLATE;
@@ -781,7 +1041,10 @@ const getTemplate = () => {
 
 $("authorName").value = localStorage.getItem(AUTHOR_KEY) || "";
 $("tplBox").value = localStorage.getItem(TPL_KEY) || DEFAULT_TEMPLATE;
-$("toggleCfg").addEventListener("click", () => { $("reportCfg").hidden = !$("reportCfg").hidden; });
+$("toggleCfg").addEventListener("click", () => {
+  $("reportCfg").hidden = !$("reportCfg").hidden;
+  if (!$("reportCfg").hidden) $("reportCfg").scrollIntoView({ behavior: "smooth", block: "start" });
+});
 $("authorName").addEventListener("input", () => localStorage.setItem(AUTHOR_KEY, $("authorName").value));
 $("tplBox").addEventListener("input", () => localStorage.setItem(TPL_KEY, $("tplBox").value));
 $("tplReset").addEventListener("click", () => {
@@ -823,12 +1086,12 @@ function reportData() {
   const { pending, done } = collectReportItems(days);
   const pLines = [];
   for (const { system, tech: t } of pending) {
-    pLines.push(`- 시스템: ${system} / 기술: ${t.name} / 현재 버전: ${t.currentVersion || "미확인"} / 업데이트할 버전: ${t.needsUpdate ? t.targetVersion : "미정"}${t.advisoryLink ? ` / KISA 링크: ${t.advisoryLink}` : ""}`);
+    pLines.push(`- 시스템: ${system} / 기술: ${t.name} / 현재 버전: ${t.currentVersion || "미확인"} / 업데이트할 버전: ${t.needsUpdate ? t.effectiveTarget : (t.patched ? "해결 버전 사용 중" : "미정")}${linkOf(t) ? ` / KISA 링크: ${linkOf(t)}` : ""}`);
     for (const p of t.posts) {
       const cves = p.cves?.length ? `, CVE: ${p.cves.join(", ")}` : "";
       const hints = p.versionHints?.length ? `, 권고 버전: ${p.versionHints.join("; ")}` : "";
       const act = p.action_date ? `, 조치일: ${fmtDate(p.action_date)}` : "";
-      pLines.push(`    · 관련 KISA 공지: ${p.title} (공지일: ${fmtDate(p.published_at) || "확인 필요"}, 상태: ${p.status}${act}${cves}${hints}) ${p.link || ""}`);
+      pLines.push(`    · 관련 KISA 공지: ${p.title} (공지일: ${fmtDate(p.published_at) || "확인 필요"}, 심각도: ${sevText(p)}, 상태: ${p.status}${act}${cves}${hints}) ${p.link || ""}`);
     }
   }
   const dLines = done.map(({ system, tech: t, history: h }) =>
@@ -845,7 +1108,10 @@ $("copyData").addEventListener("click", () => copy(reportData(), "현황 데이�
 $("copyPrompt").addEventListener("click", () => copy(
   `아래 [현황 데이터]를 바탕으로, [문서 양식 예시]와 같은 형식·어투의 한국어 보안 업데이트 조치 현황 보고 메일을 작성해 주세요.
 - 같은 KISA 공지에 해당하는 항목은 하나의 번호 항목으로 묶고, 시스템별 점검 대상을 나열
-- 업데이트할 버전이 남은 항목은 "업데이트 미적용 (추후 정기 점검 간 업데이트)" 등으로, 완료 항목은 "A -> B 업데이트 완료"로 표기
+- 양식 예시의 줄머리 기호(-), 들여쓰기, 빈 줄 구성을 그대로 따를 것 (점검 대상은 시스템별 하위 목록)
+- 업데이트할 버전이 남은 항목은 "업데이트 미적용 (추후 정기 점검 간 업데이트)" 등으로, 완료 항목은 "A -> B 업데이트 완료(12월 12일)"처럼 완료 일자를 괄호로 표기
+- 최근 완료 내역은 "최근 보안 업데이트 조치 현황" 항목에 모아서 정리
+- 각 공지 항목의 "공지일" 다음 줄에 "- 심각도: 높음 (CVSS 8.8)"처럼 현황 데이터의 심각도를 표기하고, 심각도가 높은 공지부터 번호를 매김 ("추정"은 그대로 표기, "미분류"는 "[확인 필요]")
 - 주요 내용·주요 영향 등 데이터에 없는 정보는 지어내지 말고 "[확인 필요]"로 표시
 - 관련 KISA 공지 링크는 '참고 자료'에 포함
 
@@ -886,11 +1152,12 @@ $("expMd").addEventListener("click", () => {
   } else {
     for (const { system, tech: t } of pending) {
       lines.push(`### ${system} — ${t.name}`);
-      lines.push(`- **버전**: ${t.currentVersion || "미확인"}${t.needsUpdate ? ` → **${t.targetVersion}**` : ""}`);
-      if (t.advisoryLink) lines.push(`- **참고 링크**: ${t.advisoryLink}`);
+      lines.push(`- **버전**: ${t.currentVersion || "미확인"}${t.needsUpdate ? ` → **${t.effectiveTarget}**` : ""}`);
+      if (linkOf(t)) lines.push(`- **참고 링크**: ${linkOf(t)}`);
       for (const p of t.posts) {
         const act = p.action_date ? `, 조치일: ${fmtDate(p.action_date)}` : "";
         lines.push(`- **관련 공지**: [${p.title}](${p.link || "#"}) (${fmtDate(p.published_at) || "-"}, 상태: ${p.status}${act})`);
+        lines.push(`  - **심각도**: ${sevText(p)}`);
         if (p.cves?.length) lines.push(`  - **CVE**: ${p.cves.join(", ")}`);
         if (p.versionHints?.length) lines.push(`  - **영향/해결 버전**: ${p.versionHints.join(" / ")}`);
       }
@@ -921,16 +1188,16 @@ $("expCsv").addEventListener("click", () => {
     if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return `"${s.replace(/"/g, '""')}"`;
   };
-  const rows = [["구분", "시스템", "기술", "현재/변경전버전", "목표/변경후버전", "일시", "상태", "관련KISA공지", "CVE", "KISA링크"]];
+  const rows = [["구분", "시스템", "기술", "심각도", "현재/변경전버전", "목표/변경후버전", "일시", "상태", "관련KISA공지", "CVE", "KISA링크"]];
   for (const { system, tech: t } of pending) {
     const cves = [...new Set(t.posts.flatMap(p => p.cves || []))].join("; ");
     const titles = t.posts.map(p => p.title).join(" / ");
-    const link = t.advisoryLink || t.posts[0]?.link || "";
+    const link = linkOf(t);
     const status = t.needsUpdate ? "업데이트 필요" : (t.posts[0]?.status || "공지 확인");
-    rows.push(["조치필요", system, t.name, t.currentVersion || "", t.targetVersion || "", "", status, titles, cves, link]);
+    rows.push(["조치필요", system, t.name, t.posts.length ? sevText(t.posts[0]) : "", t.currentVersion || "", t.effectiveTarget || "", "", status, titles, cves, link]);
   }
   for (const { system, tech: t, history: h } of done) {
-    rows.push(["완료이력", system, t.name, h.from || "", h.to, fmtDate(h.at), "업데이트 완료", "", "", t.advisoryLink || ""]);
+    rows.push(["완료이력", system, t.name, "", h.from || "", h.to, fmtDate(h.at), "업데이트 완료", "", "", t.advisoryLink || ""]);
   }
   const csv = "\uFEFF" + rows.map(r => r.map(q).join(",")).join("\r\n");
   downloadFile(`security-history-${isoDay()}.csv`, csv, "text/csv;charset=utf-8");
@@ -938,22 +1205,34 @@ $("expCsv").addEventListener("click", () => {
 });
 
 /* ───────── 보안공지 탭 ───────── */
-function highlight(text, terms) {
+// terms: 검색어(노란색), kw: 내가 등록한 기술 키워드(파란색, 영문은 단어 경계로만)
+function highlight(text, terms, kw = []) {
   const raw = String(text ?? "");
-  const cleanTerms = [...new Set(terms.map(t => String(t || "").trim()).filter(Boolean))]
-    .sort((a, b) => b.length - a.length);
-  if (!cleanTerms.length) return esc(raw);
-  const re = new RegExp(cleanTerms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+  const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cleanTerms = [...new Set(terms.map(t => String(t || "").trim()).filter(Boolean))];
+  const kwTerms = [...new Set(kw.map(t => String(t || "").trim().toLowerCase()).filter(Boolean))];
+  const all = [
+    ...cleanTerms.map(t => ({ t, src: reEsc(t) })),
+    ...kwTerms.map(t => ({ t, src: /^[\x00-\x7f]+$/.test(t) ? `(?<![a-z0-9])${reEsc(t)}(?![a-z0-9])` : reEsc(t) }))
+  ].sort((a, b) => b.t.length - a.t.length);
+  if (!all.length) return esc(raw);
+  const searchSet = new Set(cleanTerms.map(t => t.toLowerCase()));
+  const re = new RegExp(all.map(x => x.src).join("|"), "gi");
   let out = "";
   let last = 0;
   for (const m of raw.matchAll(re)) {
+    if (!m[0]) { re.lastIndex++; continue; }
     if (m.index > last) out += esc(raw.slice(last, m.index));
-    out += `<mark>${esc(m[0])}</mark>`;
+    const low = m[0].toLowerCase();
+    const isSearch = searchSet.has(low) || cleanTerms.some(t => low.includes(t.toLowerCase()));
+    out += isSearch || !kwTerms.length ? `<mark>${esc(m[0])}</mark>` : `<mark class="kw">${esc(m[0])}</mark>`;
     last = m.index + m[0].length;
   }
   if (last < raw.length) out += esc(raw.slice(last));
   return out;
 }
+// 등록한 모든 기술의 검색 키워드 (기술명 + 자동 키워드 + 추가 키워드)
+const myKeywords = () => [...new Set(data.flatMap(s => s.techs).flatMap(t => t.keywords || [t.name]).filter(Boolean))];
 let postsSeq = 0;
 async function loadPosts() {
   const seq = ++postsSeq;
@@ -961,7 +1240,7 @@ async function loadPosts() {
   const terms = q.split(/\s+/).filter(Boolean).slice(0, 8);
   // 검색어가 있으면 '관련 공지' 필터와 상관없이 전체 공지에서 찾음
   const rel = q ? "all" : $("relevance").value;
-  const params = new URLSearchParams({ q, relevance: rel, status: $("status").value });
+  const params = new URLSearchParams({ q, relevance: rel, status: $("status").value, severity: $("severity").value });
   const openDetails = new Set([...document.querySelectorAll("#posts details[open]")].map(d => d.dataset.pid));
   let posts;
   try { posts = await api("/api/posts?" + params); }
@@ -971,19 +1250,20 @@ async function loadPosts() {
     ? `'${q}' 검색 결과 ${posts.length}건 (전체 공지에서 검색)`
     : `${posts.length}건`;
   const newIds = getNewIds();
+  const kw = $("kwHl")?.checked === false ? [] : myKeywords();
   $("posts").innerHTML = posts.length ? posts.map(p => {
     const isNew = newIds.has(p.id);
     return `<article class="post ${isNew ? "is-new" : ""}">
       <div>
-        <h3>${isNew ? `<span class="badge new">NEW</span> ` : ""}<a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${highlight(p.title, terms)}</a></h3>
-        <div class="meta"><span>${esc(fmtDate(p.published_at) || "게시일 미확인")}</span>
+        <h3>${isNew ? `<span class="badge new">NEW</span> ` : ""}<a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${highlight(p.title, terms, kw)}</a></h3>
+        <div class="meta">${sevBadge(p)}<span>${esc(fmtDate(p.published_at) || "게시일 미확인")}</span>
           ${(p.matched_technologies || []).map(t => `<span class="chip" data-tip="일치한 등록 기술 · 사용 시스템: ${esc(t.environment || "-")}">${esc(t.name)}${t.version ? ` · ${esc(t.version)}` : ""}</span>`).join("")}
           ${(p.cves || []).slice(0, 4).map(c => `<span class="badge cve">${highlight(c, terms)}</span>`).join("")}
           ${(p.cves?.length || 0) > 4 ? `<span class="muted">+${p.cves.length - 4} CVE</span>` : ""}
         </div>
         ${(p.content || p.extracted_versions?.length) ? `<details class="post-detail" data-pid="${esc(p.id)}"${openDetails.has(p.id) ? " open" : ""}><summary>상세 본문 및 권고 버전 보기</summary>
-          ${p.extracted_versions?.length ? `<div class="ver-list">${p.extracted_versions.slice(0, 8).map(v => `<span>${esc([v.cve, v.product, v.affected, v.fixed ? "→ " + v.fixed : ""].filter(Boolean).join(" | "))}</span>`).join("")}</div>` : ""}
-          ${p.content ? `<pre>${highlight(p.content.slice(0, 1500), terms)}${p.content.length > 1500 ? "\n..." : ""}</pre>` : ""}
+          ${p.extracted_versions?.length ? `<div class="ver-list">${p.extracted_versions.slice(0, 8).map(v => `<span>${highlight([v.cve, v.product, v.affected, v.fixed ? "→ " + v.fixed : ""].filter(Boolean).join(" | "), terms, kw)}</span>`).join("")}</div>` : ""}
+          ${p.content ? `<pre>${highlight(p.content.slice(0, 1500), terms, kw)}${p.content.length > 1500 ? "\n..." : ""}</pre>` : ""}
         </details>` : ""}
       </div>
       ${statusSelect(p)}
@@ -993,7 +1273,9 @@ async function loadPosts() {
 let searchTimer;
 $("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadPosts, 250); });
 $("relevance").addEventListener("change", loadPosts);
+$("severity").addEventListener("change", loadPosts);
 $("status").addEventListener("change", loadPosts);
+$("kwHl")?.addEventListener("change", loadPosts);
 
 $("collect").addEventListener("click", async () => {
   const b = $("collect");
@@ -1001,13 +1283,23 @@ $("collect").addEventListener("click", async () => {
   try {
     const r = await api("/api/collect", { method: "POST" });
     note(r.skipped ? "이미 수집 중입니다." : `수집 완료 · 신규 ${r.inserted}건 / 관련 ${r.matched}건 / 메일 ${r.notified}건`);
-    await Promise.all([loadSystems(), loadStats(), loadPosts()]);
+    await loadSystems(); await Promise.all([loadStats(), loadPosts()]);
     checkNew();
   } catch (err) { alert("수집 실패: " + err.message); }
-  finally { b.disabled = false; b.textContent = "지금 수집"; }
+  finally { b.disabled = false; b.textContent = "↻ 지금 수집"; }
 });
 
 /* ───────── 알림 (우하단) ───────── */
+// 되돌리기 버튼이 있는 알림 (8초)
+function noteUndo(text, onUndo) {
+  const el = document.createElement("div");
+  el.className = "toast info undo";
+  el.innerHTML = `<span></span><button type="button" class="toast-undo">되돌리기</button>`;
+  el.querySelector("span").textContent = text;
+  el.querySelector("button").addEventListener("click", () => { el.remove(); onUndo(); });
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), 8000);
+}
 function note(text) {
   const el = document.createElement("div");
   el.className = "toast info";
@@ -1130,8 +1422,25 @@ async function health() {
 showTab(location.hash.slice(1));
 (async () => {
   await health();
-  await Promise.all([loadSystems(), loadStats(), loadPosts()]).catch(console.error);
+  await loadSystems().then(() => Promise.all([loadStats(), loadPosts()])).catch(console.error);
   if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
   checkNew();
 })();
 setInterval(() => { health(); loadSystems(); loadStats(); checkNew(); if (!$("tab-posts").hidden) loadPosts(); }, 60000);
+
+/* ───────── 드롭다운 메뉴 ───────── */
+function closeMenus(except) {
+  $$(".menu-pop").forEach(p => { if (p !== except) p.hidden = true; });
+}
+document.addEventListener("click", (e) => {
+  const trigger = e.target.closest("[data-menu]");
+  if (trigger) {
+    const pop = trigger.parentElement.querySelector(".menu-pop");
+    closeMenus(pop);
+    pop.hidden = !pop.hidden;
+    return;
+  }
+  // 메뉴 안의 항목을 누르면 실행 후 닫고, 메뉴 밖을 누르면 닫음 (기간 선택 등 입력 칸은 유지)
+  if (e.target.closest(".menu-item") || !e.target.closest(".menu-pop")) closeMenus();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });

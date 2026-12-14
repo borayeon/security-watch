@@ -4,12 +4,14 @@ import cron from "node-cron";
 import fs from "node:fs";
 import path from "node:path";
 import sea from "node:sea";
-import { initDb, saveDb, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta } from "./db.js";
-import { matchTechnologies, techMatches } from "./matcher.js";
-import { getSystems, saveSystems, completeUpdate, needsUpdate } from "./systems.js";
+import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta } from "./db.js";
+import { matchTechnologies, techMatches, keywords } from "./matcher.js";
+import { getSystems, saveSystems, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate } from "./systems.js";
 import { collectKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
+import { recomputeSeverities, enrichCveScores, severityRank } from "./severity.js";
+import { autoTargetVersion } from "./versions.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3080);
@@ -34,20 +36,107 @@ function hintForTech(tech, versions = []) {
   return [...new Set(out)].slice(0, 4);
 }
 
-// 시스템 > 기술 목록 + 기술별 이슈(업데이트 필요, 미처리 관련 공지)
+const CLOSED_LABEL = { done: "조치 완료", na: "영향 없음" };
+const postText = (p) => `${p.title}\n${p.content}`;
+
+// 이 시스템·기술에서 아직 처리하지 않은 관련 공지
+// (공지 자체가 '조치 완료/영향 없음'이거나, 이 기술에서 따로 처리한 공지는 제외)
+function openPostsFor(t, matched) {
+  return matched.filter(p => OPEN.has(p.status) && !t.acks?.[p.id] && techMatches(postText(p), t));
+}
+
+// 업데이트할 버전: 직접 지정한 값이 있으면 우선, 없으면 '미처리 관련 공지'의 해결 버전으로 자동 계산
+// 현재 버전을 모르면 자동 계산하지 않음 (임의의 최신 버전으로 바뀌는 것을 막기 위해)
+function targetInfo(t, openPosts) {
+  const hasCur = !!String(t.currentVersion || "").trim();
+  const auto = hasCur ? autoTargetVersion(t, openPosts) : null;
+  const manual = needsUpdate(t) ? String(t.targetVersion).trim() : "";
+  const autoVer = auto?.ver && auto.ver !== String(t.currentVersion || "").trim() ? auto.ver : "";
+  const effective = manual || autoVer;
+  return {
+    effectiveTarget: effective,
+    targetSource: manual ? "manual" : (autoVer ? "auto" : ""),
+    autoTarget: autoVer,
+    autoTargetPost: autoVer ? auto.post : "",
+    patched: !effective && !!auto?.patched
+  };
+}
+
+// 업데이트 완료 시 정리될 공지 / 남는 공지 계산
+// 새 버전이 해결 버전 이상이거나, 공지에 이 기술의 해결 버전 정보가 없으면 정리
+// 더 높은 버전을 요구하는 공지만 남김
+function planUpdate(t, openPosts, target) {
+  const after = { ...t, currentVersion: target };
+  const close = [], remain = [];
+  for (const p of openPosts) {
+    const r = autoTargetVersion(after, [p]);
+    (r && !r.patched ? remain : close).push(p);
+  }
+  return { close, remain };
+}
+
+// 공지 처리/취소 뒤 공지 자체의 상태 맞추기
+// - 관련된 모든 시스템·기술이 처리 → '조치 완료'(하나라도 조치 완료) 또는 '영향 없음'
+// - 일부만 처리 → '확인 중' (미확인이었거나 닫혀 있던 경우)
+// - 처리한 곳이 하나도 없음(모두 취소) → 처리 전 상태로 복원 (기록이 없으면 '미확인')
+// restore: { 공지 id: 처리 전 상태 } (취소한 처리 기록에서 가져옴)
+function syncPostStatus(postIds, actionDate, restore = {}) {
+  if (!postIds.length) return;
+  const techs = getSystems().flatMap(s => s.techs || []);
+  const byId = new Map(listPosts({ relevance: "matched", limit: 0 }).map(p => [p.id, p]));
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(actionDate || "")) ? actionDate : undefined;
+  for (const id of new Set(postIds)) {
+    const p = byId.get(id);
+    if (!p) continue;
+    const owners = techs.filter(t => techMatches(postText(p), t));
+    if (!owners.length) continue;
+    const handled = owners.filter(t => t.acks?.[id]);
+    if (handled.length === owners.length) {
+      if (!OPEN.has(p.status)) continue;
+      const st = handled.some(t => t.acks[id].status === "done") ? CLOSED_LABEL.done : CLOSED_LABEL.na;
+      updateStatus(id, st, date);
+    } else if (handled.length) {
+      if (p.status === "미확인" || !OPEN.has(p.status)) updateStatus(id, "확인 중", OPEN.has(p.status) ? undefined : "");
+    } else if (id in restore) {
+      const back = OPEN.has(restore[id]) ? restore[id] : "미확인";
+      if (back !== p.status) updateStatus(id, back, OPEN.has(p.status) ? undefined : "");
+    } else if (!OPEN.has(p.status)) {
+      updateStatus(id, "미확인", "");
+    }
+  }
+}
+
+// 시스템 > 기술 목록 + 기술별 이슈(업데이트 필요, 미처리 관련 공지) + 최근 처리 내역
 function overview() {
-  const posts = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status));
+  const matched = listPosts({ relevance: "matched", limit: 0 });
+  const byId = new Map(matched.map(p => [p.id, p]));
   return getSystems().map(s => {
     const techs = (s.techs || []).map(t => {
-      const related = posts
-        .filter(p => techMatches(`${p.title}\n${p.content}`, t))
-        .map(({ id, title, link, published_at, status, action_date, cves, extracted_versions }) => ({
+      const open = openPostsFor(t, matched);
+      const related = open
+        .map(({ id, title, link, published_at, status, action_date, cves, extracted_versions,
+          severity, severity_score, severity_source, severity_detail }) => ({
           id, title, link, published_at, status, action_date: action_date || "",
           cves: (cves || []).slice(0, 6),
-          versionHints: hintForTech(t, extracted_versions)
-        }));
-      const update = needsUpdate(t);
-      return { ...t, needsUpdate: update, posts: related, issue: update || related.length > 0 };
+          versionHints: hintForTech(t, extracted_versions),
+          severity: severity || "", severityScore: severity_score ?? null,
+          severitySource: severity_source || "", severityDetail: severity_detail || ""
+        }))
+        // 심각도 등급 → CVSS 점수 → 최신 게시일 순으로 높은 공지를 위로
+        .sort((a, b) => severityRank(b.severity) - severityRank(a.severity)
+          || (b.severityScore ?? -1) - (a.severityScore ?? -1)
+          || String(b.published_at || "").localeCompare(String(a.published_at || "")));
+      const target = targetInfo(t, open);
+      const update = !!target.effectiveTarget;
+      const maxSeverity = related[0]?.severity || "";
+      const maxSeverityScore = related[0]?.severityScore ?? null;
+      const handled = Object.entries(t.acks || {}).map(([id, a]) => ({
+        id, title: byId.get(id)?.title || "(삭제된 공지)", link: byId.get(id)?.link || "", ...a
+      }));
+      return {
+        ...t, ...target, keywords: keywords(t), needsUpdate: update, posts: related, maxSeverity, maxSeverityScore, handled,
+        issue: update || related.length > 0
+      };
     });
     return { ...s, techs, issueCount: techs.filter(t => t.issue).length };
   });
@@ -122,6 +211,8 @@ async function runCollection() {
     const result = await collectKisa();
     setMeta("last_collect_at", new Date().toISOString());
     lastError = null;
+    recomputeSeverities();
+    runSeverityLookup();
     return result;
   } catch (error) {
     lastError = { at: new Date().toISOString(), message: error.message };
@@ -141,7 +232,8 @@ app.get("/api/posts", (req, res) => {
   res.json(listPosts({
     q: String(req.query.q || ""),
     relevance: String(req.query.relevance || "all"),
-    status: String(req.query.status || "all")
+    status: String(req.query.status || "all"),
+    severity: String(req.query.severity || "all")
   }));
 });
 app.patch("/api/posts/:id/status", (req, res) => {
@@ -152,22 +244,97 @@ app.patch("/api/posts/:id/status", (req, res) => {
   }
   const updated = updateStatus(req.params.id, status, actionDate);
   if (!updated) return res.status(404).json({ error: "공지를 찾을 수 없습니다." });
+  // 보안공지에서 다시 '미확인/확인 중/조치 필요'로 바꾸면 모든 시스템에서 다시 이슈로 보이게 함
+  if (status !== undefined && OPEN.has(status)) unackPosts(null, null, [req.params.id]);
   res.json({ ok: true, ...updated });
 });
 
 app.get("/api/systems", (_req, res) => res.json(overview()));
 app.put("/api/systems", (req, res) => {
-  try { saveSystems(req.body); recompute(); res.json(overview()); }
+  try {
+    saveSystems(req.body);
+    recompute();
+    const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
+    syncPostStatus(openMatchedIds);
+    res.json(overview());
+  }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
+function techOf(sid, tid) {
+  const tech = getSystems().find(s => s.id === sid)?.techs?.find(t => t.id === tid);
+  if (!tech) throw new Error("기술을 찾을 수 없습니다.");
+  return tech;
+}
+const brief = (p) => ({ id: p.id, title: p.title });
+const statusMap = (posts) => Object.fromEntries(posts.map(p => [p.id, p.status]));
+
+// 업데이트 완료 미리보기: 업데이트할 버전과 정리될/남는 공지
+app.get("/api/systems/:sid/techs/:tid/complete", (req, res) => {
+  try {
+    const tech = techOf(req.params.sid, req.params.tid);
+    const open = openPostsFor(tech, listPosts({ relevance: "matched", limit: 0 }));
+    const target = targetInfo(tech, open).effectiveTarget;
+    if (!target) return res.status(400).json({ error: "업데이트할 버전이 없습니다." });
+    const { close, remain } = planUpdate(tech, open, target);
+    res.json({ from: tech.currentVersion || "", target, close: close.map(brief), remain: remain.map(brief) });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
 app.post("/api/systems/:sid/techs/:tid/complete", (req, res) => {
-  try { completeUpdate(req.params.sid, req.params.tid, req.body?.actionDate); recompute(); res.json(overview()); }
-  catch (error) { res.status(400).json({ error: error.message }); }
+  try {
+    const tech = techOf(req.params.sid, req.params.tid);
+    const open = openPostsFor(tech, listPosts({ relevance: "matched", limit: 0 }));
+    const target = targetInfo(tech, open).effectiveTarget;
+    const { close } = target ? planUpdate(tech, open, target) : { close: [] };
+    const { acked } = completeUpdate(req.params.sid, req.params.tid, req.body?.actionDate, target, close.map(p => p.id), statusMap(close));
+    recompute();
+    syncPostStatus(acked, req.body?.actionDate);
+    res.json(overview());
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post("/api/systems/:sid/techs/:tid/undo", (req, res) => {
+  try {
+    const { reopened, removed } = undoUpdate(req.params.sid, req.params.tid);
+    recompute();
+    syncPostStatus(reopened, undefined, removed);
+    res.json(overview());
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+// 이 시스템·기술에서만 공지 처리: { status: "done" | "na", postIds?: [...] (생략 시 미처리 공지 전체), actionDate? }
+app.post("/api/systems/:sid/techs/:tid/ack", (req, res) => {
+  try {
+    const tech = techOf(req.params.sid, req.params.tid);
+    const open = openPostsFor(tech, listPosts({ relevance: "matched", limit: 0 }));
+    const openIds = open.map(p => p.id);
+    const wanted = Array.isArray(req.body?.postIds) ? req.body.postIds.map(String).filter(id => openIds.includes(id)) : openIds;
+    if (!wanted.length) return res.status(400).json({ error: "처리할 공지가 없습니다." });
+    const ids = ackPosts(req.params.sid, req.params.tid, wanted, req.body?.status, req.body?.actionDate, statusMap(open));
+    syncPostStatus(ids, req.body?.actionDate);
+    res.json({ acked: ids, systems: overview() });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post("/api/systems/:sid/techs/:tid/unack", (req, res) => {
+  try {
+    techOf(req.params.sid, req.params.tid);
+    const ids = Array.isArray(req.body?.postIds) ? req.body.postIds.map(String) : [];
+    const removed = unackPosts(req.params.sid, req.params.tid, ids);
+    syncPostStatus(Object.keys(removed), undefined, removed);
+    res.json(overview());
+  } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
 app.post("/api/collect", async (_req, res) => {
   try { res.json(await runCollection()); }
   catch (error) { console.error("[RSS]", error); res.status(502).json({ error: error.message }); }
+});
+
+// NVD에서 CVSS 점수 조회 (백그라운드, 요청 제한 때문에 천천히 진행)
+function runSeverityLookup() {
+  enrichCveScores().catch(err => console.warn("[NVD] 심각도 조회 실패:", err.message));
+}
+app.post("/api/severity/refresh", (_req, res) => {
+  const updated = recomputeSeverities();
+  runSeverityLookup();
+  res.json({ ok: true, updated });
 });
 
 let syncingCatalog = false;
@@ -191,7 +358,9 @@ app.post("/api/catalog/parse", (req, res) => {
 
 async function start() {
   await initDb();
+  syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
   recompute();
+  recomputeSeverities();
   const server = app.listen(port, host, () => {
     console.log(`Security Watch: http://${host}:${port}`);
     console.log(`RSS 주기: ${process.env.POLL_CRON || "*/15 * * * *"}`);

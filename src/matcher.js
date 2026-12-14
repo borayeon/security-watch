@@ -1,13 +1,16 @@
 import { getSystems } from "./systems.js";
+import { autoAliases } from "./aliases.js";
 
 const ascii = (s) => /^[\x00-\x7f]+$/.test(s);
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// 기술명 + 자동 키워드 + 사용자가 추가한 키워드
 export function keywords(tech) {
-  return [tech.name, ...(tech.aliases || [])]
+  const list = [tech.name, ...autoAliases(tech.name), ...(tech.aliases || [])]
     .map(x => String(x || "").trim().toLowerCase())
     // 너무 짧은 단어는 오탐 방지를 위해 제외 (영문 3자, 한글 2자 미만)
     .filter(k => ascii(k) ? k.length >= 3 : k.length >= 2);
+  return [...new Set(list)];
 }
 
 // 영문 키워드는 단어 경계로 비교해 'node'가 다른 단어 일부에 걸리는 오탐을 줄임

@@ -3,36 +3,11 @@ import path from "node:path";
 import { listPosts } from "./db.js";
 import { decodeEntities } from "./kisaParser.js";
 import { appHome, writeFileAtomic } from "./paths.js";
+import { ALIAS_HINTS } from "./aliases.js";
 
 const catalogFile = process.env.CATALOG_FILE
   ? path.resolve(process.env.CATALOG_FILE)
   : path.join(appHome, "data", "kisa-catalog.json");
-
-const ALIAS_HINTS = {
-  "node.js": ["nodejs", "node"],
-  "postgresql": ["postgres"],
-  "windows server": ["windows", "microsoft", "윈도우"],
-  "microsoft": ["ms", "windows", "마이크로소프트"],
-  "microsoft iis": ["iis", "microsoft"],
-  "microsoft azure": ["azure", "애저"],
-  "microsoft office": ["office", "오피스"],
-  "microsoft edge": ["edge"],
-  "linux kernel": ["linux", "리눅스"],
-  "linux": ["리눅스"],
-  "python": ["파이썬"],
-  "docker": ["도커"],
-  "nvidia": ["엔비디아"],
-  "mongodb server": ["mongodb", "mongo"],
-  "mongodb": ["mongo"],
-  "google chrome": ["chrome", "크롬"],
-  "vmware": ["esxi", "vcenter"],
-  "apache": ["httpd", "tomcat"],
-  "adobe": ["acrobat", "coldfusion"],
-  "citrix": ["netscaler"],
-  "fortinet": ["fortigate", "fortianalyzer", "fortimanager"],
-  "palo alto networks": ["pan-os", "palo alto"],
-  "atlassian": ["jira", "confluence"]
-};
 
 const SKIP_PRODUCTS = new Set([
   "full client", "host", "quick support", "portable", "windows arm client",

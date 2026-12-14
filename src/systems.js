@@ -55,7 +55,9 @@ export function saveSystems(list) {
         targetVersion: str(t.targetVersion),
         advisoryLink: str(t.advisoryLink),
         updatedAt: nextUpdated,
-        history
+        history,
+        // 시스템·기술별 공지 처리 기록 (서버에서만 변경, 화면 저장으로는 덮어쓰지 않음)
+        acks: { ...(prev.acks || {}) }
       };
     });
     return { id: str(s.id) || `sys-${Date.now()}-${i}`, name, techs };
@@ -64,19 +66,97 @@ export function saveSystems(list) {
   return out;
 }
 
-// 업데이트 완료: 현재 버전 ← 업데이트할 버전, 조치 일자(기본 now) 이력 기록
-export function completeUpdate(systemId, techId, actionDate) {
-  const list = getSystems();
-  const tech = list.find(s => s.id === systemId)?.techs.find(t => t.id === techId);
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function findTech(list, systemId, techId) {
+  const tech = list.find(s => s.id === systemId)?.techs?.find(t => t.id === techId);
   if (!tech) throw new Error("기술을 찾을 수 없습니다.");
-  if (!needsUpdate(tech)) throw new Error("업데이트할 버전이 없습니다.");
+  return tech;
+}
+function actionAt(actionDate) {
   const raw = str(actionDate);
-  if (raw && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw new Error("조치 일자 형식은 YYYY-MM-DD여야 합니다.");
-  const at = raw || new Date().toISOString();
-  tech.history = [...(tech.history || []), { from: tech.currentVersion, to: tech.targetVersion, at }];
-  tech.currentVersion = tech.targetVersion;
+  if (raw && !DATE_RE.test(raw)) throw new Error("조치 일자 형식은 YYYY-MM-DD여야 합니다.");
+  return raw || new Date().toISOString();
+}
+
+// 업데이트 완료: 현재 버전 ← 업데이트할 버전, 이 버전으로 해결되는 공지(ackIds)를 '조치 완료'로 기록
+export function completeUpdate(systemId, techId, actionDate, target, ackIds = [], prev = {}) {
+  const list = getSystems();
+  const tech = findTech(list, systemId, techId);
+  const to = str(target) || (needsUpdate(tech) ? str(tech.targetVersion) : "");
+  if (!to || to === str(tech.currentVersion)) throw new Error("업데이트할 버전이 없습니다.");
+  const at = actionAt(actionDate);
+  const acked = [...new Set(ackIds.map(str).filter(Boolean))].filter(id => !tech.acks?.[id]);
+  tech.history = [...(tech.history || []), {
+    from: tech.currentVersion, to, at, prevTarget: tech.targetVersion || "", prevUpdatedAt: tech.updatedAt || "", acked
+  }];
+  tech.acks = { ...(tech.acks || {}) };
+  for (const id of acked) tech.acks[id] = { status: "done", at, by: "update", prev: prev[id] || "" };
+  tech.currentVersion = to;
   tech.targetVersion = "";
   tech.updatedAt = at;
   write(list);
-  return list;
+  return { tech, acked };
+}
+
+// 마지막 업데이트 완료 되돌리기: 이전 버전 복원 + 그때 정리한 공지 다시 열기
+export function undoUpdate(systemId, techId) {
+  const list = getSystems();
+  const tech = findTech(list, systemId, techId);
+  const last = (tech.history || []).at(-1);
+  if (!last) throw new Error("되돌릴 업데이트 이력이 없습니다.");
+  if (str(last.to) !== str(tech.currentVersion)) throw new Error("현재 버전이 마지막 업데이트 이후 바뀌어 되돌릴 수 없습니다.");
+  tech.history = tech.history.slice(0, -1);
+  tech.currentVersion = last.from || "";
+  tech.targetVersion = last.prevTarget || "";
+  tech.updatedAt = last.prevUpdatedAt ?? (tech.history.at(-1)?.at || "");
+  const reopened = (last.acked || []).filter(id => tech.acks?.[id]);
+  const removed = {};
+  for (const id of reopened) { removed[id] = tech.acks[id].prev || ""; delete tech.acks[id]; }
+  write(list);
+  return { tech, reopened, removed };
+}
+
+// 이 시스템·기술에서만 공지 처리 (status: done=조치 완료, na=영향 없음)
+export function ackPosts(systemId, techId, postIds, status, actionDate, prev = {}) {
+  if (!["done", "na"].includes(status)) throw new Error("허용되지 않은 처리 상태입니다.");
+  const list = getSystems();
+  const tech = findTech(list, systemId, techId);
+  const at = actionAt(actionDate);
+  tech.acks = { ...(tech.acks || {}) };
+  const ids = [...new Set((postIds || []).map(str).filter(Boolean))];
+  for (const id of ids) tech.acks[id] = { status, at, by: "manual", prev: prev[id] || "" };
+  write(list);
+  return ids;
+}
+
+// 처리 취소 (techId 생략 시 모든 기술에서 해당 공지 처리 기록 제거)
+// 반환: { 공지 id: 처리 전 공지 상태 } (취소된 것만)
+export function unackPosts(systemId, techId, postIds) {
+  const list = getSystems();
+  const ids = new Set((postIds || []).map(str).filter(Boolean));
+  const targets = systemId ? [findTech(list, systemId, techId)] : list.flatMap(s => s.techs || []);
+  const removed = {};
+  for (const t of targets) for (const id of ids) if (t.acks?.[id]) { removed[id] ||= t.acks[id].prev || ""; delete t.acks[id]; }
+  if (Object.keys(removed).length) write(list);
+  return removed;
+}
+
+// 'Security Watch' 기본 시스템(sys-self)이 있으면 실행 중인 Node.js / SQLite 버전을 자동 반영
+export function syncSelfRuntime({ nodeVersion = process.versions.node, sqliteVersion = "" } = {}) {
+  const list = getSystems();
+  const self = list.find(s => s.id === "sys-self");
+  if (!self) return false;
+  let changed = false;
+  for (const t of self.techs || []) {
+    if (t.id === "t-self-node" && nodeVersion && t.currentVersion !== nodeVersion) {
+      t.currentVersion = nodeVersion;
+      changed = true;
+    }
+    if (t.id === "t-self-sqlite" && sqliteVersion && t.currentVersion !== sqliteVersion) {
+      t.currentVersion = sqliteVersion;
+      changed = true;
+    }
+  }
+  if (changed) write(list);
+  return changed;
 }
