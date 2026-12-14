@@ -4,7 +4,7 @@ import cron from "node-cron";
 import fs from "node:fs";
 import path from "node:path";
 import sea from "node:sea";
-import { initDb, saveDb, listPosts, getStats, updateStatus, recomputeMatches } from "./db.js";
+import { initDb, saveDb, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta } from "./db.js";
 import { matchTechnologies, techMatches } from "./matcher.js";
 import { getSystems, saveSystems, completeUpdate, needsUpdate } from "./systems.js";
 import { collectKisa } from "./collector.js";
@@ -53,6 +53,44 @@ function overview() {
   });
 }
 
+// DNS 리바인딩 방지: 로컬 주소(또는 .env의 HOST / ALLOWED_HOSTS)로 들어온 요청만 허용
+const allowedHostnames = new Set(["127.0.0.1", "localhost", "[::1]"]);
+if (host && !["0.0.0.0", "::"].includes(host)) allowedHostnames.add(host.includes(":") ? `[${host}]` : host.toLowerCase());
+for (const h of String(process.env.ALLOWED_HOSTS || "").split(",").map(x => x.trim().toLowerCase()).filter(Boolean)) {
+  allowedHostnames.add(h);
+}
+function hostnameOf(hostHeader = "") {
+  const h = String(hostHeader).trim().toLowerCase();
+  if (h.startsWith("[")) return h.slice(0, h.indexOf("]") + 1);
+  return h.replace(/:\d+$/, "");
+}
+app.use((req, res, next) => {
+  if (!allowedHostnames.has(hostnameOf(req.headers.host))) {
+    return res.status(403).json({ error: "허용되지 않은 Host 헤더입니다." });
+  }
+  next();
+});
+
+// CSRF 방지: 상태를 바꾸는 요청은 같은 출처(Origin)에서 온 것만 허용
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+app.use((req, res, next) => {
+  if (SAFE_METHODS.has(req.method)) return next();
+  const origin = req.headers.origin;
+  const site = req.headers["sec-fetch-site"];
+  if (site && !["same-origin", "none"].includes(site)) {
+    return res.status(403).json({ error: "다른 사이트에서 보낸 요청은 허용되지 않습니다." });
+  }
+  if (origin) {
+    let ok = false;
+    try {
+      const u = new URL(origin);
+      ok = u.host.toLowerCase() === String(req.headers.host || "").toLowerCase();
+    } catch { ok = false; }
+    if (!ok) return res.status(403).json({ error: "다른 출처에서 보낸 요청은 허용되지 않습니다." });
+  }
+  next();
+});
+
 app.use(express.json({ limit: "1mb" }));
 const publicDir = path.join(appHome, "public");
 const fallbackPublicDir = path.join(codeRoot, "public");
@@ -76,14 +114,28 @@ if (isSea()) {
 }
 
 let collecting = false;
+let lastError = null; // { at, message }
 async function runCollection() {
   if (collecting) return { skipped: true };
   collecting = true;
-  try { return await collectKisa(); }
-  finally { collecting = false; }
+  try {
+    const result = await collectKisa();
+    setMeta("last_collect_at", new Date().toISOString());
+    lastError = null;
+    return result;
+  } catch (error) {
+    lastError = { at: new Date().toISOString(), message: error.message };
+    throw error;
+  } finally { collecting = false; }
 }
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, collecting }));
+app.get("/api/health", (_req, res) => res.json({
+  ok: true,
+  collecting,
+  lastCollectAt: getMeta("last_collect_at") || "",
+  lastErrorAt: lastError?.at || "",
+  lastError: lastError?.message || ""
+}));
 app.get("/api/stats", (_req, res) => res.json(getStats()));
 app.get("/api/posts", (req, res) => {
   res.json(listPosts({

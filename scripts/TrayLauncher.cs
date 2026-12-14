@@ -260,6 +260,29 @@ namespace SecurityWatchLauncher
             catch { }
         }
 
+        // 실행 중 서버 exe가 바뀌지 않도록 쓰기/삭제를 막는 핸들 (프로그램 종료 시 해제)
+        private static FileStream _serverExeLock;
+
+        private static string Sha256Hex(Stream stream)
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                var sb = new StringBuilder(64);
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static string ExpectedServerHash(byte[] gzBytes)
+        {
+            using (var inMs = new MemoryStream(gzBytes))
+            using (var gz = new GZipStream(inMs, CompressionMode.Decompress))
+            {
+                return Sha256Hex(gz);
+            }
+        }
+
         private static string EnsureServerBinary()
         {
             var asm = Assembly.GetExecutingAssembly();
@@ -282,6 +305,7 @@ namespace SecurityWatchLauncher
                 for (int i = 0; i < 6; i++) sb.Append(hash[i].ToString("x2"));
                 hashHex = sb.ToString();
             }
+            string expectedHash = ExpectedServerHash(gzBytes);
 
             string binRoot = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -290,8 +314,31 @@ namespace SecurityWatchLauncher
             string binDir = Path.Combine(binRoot, hashHex);
             string targetExe = Path.Combine(binDir, "security-watch-server.exe");
 
-            if (!File.Exists(targetExe) || new FileInfo(targetExe).Length <= 1024 * 1024)
+            // 이미 풀려 있는 exe는 내장 리소스와 SHA-256이 같을 때만 사용하고, 다르면 다시 풀어 씀
+            for (int attempt = 0; attempt < 2; attempt++)
             {
+                if (File.Exists(targetExe))
+                {
+                    FileStream fs = null;
+                    try
+                    {
+                        fs = new FileStream(targetExe, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        if (string.Equals(Sha256Hex(fs), expectedHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _serverExeLock = fs;
+                            fs = null;
+                            CleanupOldBins(binRoot, hashHex);
+                            return targetExe;
+                        }
+                    }
+                    catch (IOException) { }
+                    finally
+                    {
+                        if (fs != null) fs.Dispose();
+                    }
+                    try { File.Delete(targetExe); } catch { }
+                }
+
                 Directory.CreateDirectory(binDir);
                 string tempExe = targetExe + ".tmp." + Process.GetCurrentProcess().Id;
                 try
@@ -302,17 +349,14 @@ namespace SecurityWatchLauncher
                     {
                         gz.CopyTo(outFs);
                     }
-                    if (File.Exists(targetExe)) File.Delete(tempExe);
-                    else File.Move(tempExe, targetExe);
+                    if (!File.Exists(targetExe)) File.Move(tempExe, targetExe);
                 }
                 finally
                 {
                     try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
                 }
             }
-
-            CleanupOldBins(binRoot, hashHex);
-            return targetExe;
+            throw new InvalidOperationException("서버 실행 파일의 무결성을 확인하지 못했습니다: " + targetExe);
         }
 
         private static void CleanupOldBins(string binRoot, string currentHash)

@@ -16,6 +16,7 @@
     </nav>
     <div class="actions">
       <span id="health" class="pill" data-tip="'정상'이면 15분마다 KISA 공지를 자동으로 수집하고 있습니다.">연결 확인 중</span>
+      <span id="lastCollect" class="pill" data-tip="KISA 보안공지를 마지막으로 수집(연결)한 시각입니다.">마지막 수집: -</span>
       <button id="collect" data-tip="15분 주기를 기다리지 않고 지금 KISA 공지를 수집합니다.">지금 수집</button>
       <button id="help" class="ghost light" data-tip="사용 방법 안내를 다시 봅니다.">?</button>
     </div>
@@ -81,6 +82,9 @@
         <div><h2>시스템 / 기술 관리</h2><p>시스템을 클릭해 펼칩니다. 기술명과 검색 키워드로 KISA 공지를 찾습니다.</p></div>
         <div class="btns">
           <button id="openImport" class="accent" data-tip="시스템 설명이나 GPT 응답 텍스트를 붙여넣어 기술과 버전을 자동으로 채웁니다.">📋 텍스트·GPT로 일괄 등록</button>
+          <button id="csvTemplate" class="secondary" data-tip="시스템·기술을 엑셀에서 입력할 수 있는 CSV 양식을 받습니다. 등록된 시스템이 있으면 현재 내용이 채워집니다.">CSV 양식 받기</button>
+          <button id="csvImport" class="secondary" data-tip="작성한 CSV 파일을 불러와 시스템·기술을 일괄 등록/수정합니다. 불러온 뒤 '저장'을 눌러야 반영됩니다.">CSV 불러오기</button>
+          <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
           <button id="syncCatalog" class="secondary" data-tip="KISA 보안공지 과거 게시물을 조회해 기술 자동 추천 목록을 최신화합니다.">KISA 추천 갱신</button>
           <button id="addSys" class="secondary" data-tip="새 시스템(서버, 클라우드, 장비 등)을 추가합니다.">+ 시스템 추가</button>
           <button id="saveSys" data-tip="변경 내용을 저장합니다. 저장하면 공지 매칭도 다시 계산됩니다.">저장</button>

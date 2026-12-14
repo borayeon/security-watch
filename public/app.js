@@ -624,6 +624,130 @@ $("applyImport").addEventListener("click", () => {
   note(`'${targetSys.name}'에 ${added}개 기술을 채웠습니다. 확인 후 '저장'을 눌러 주세요.`);
 });
 
+/* ───────── CSV 양식 · 불러오기 ───────── */
+const CSV_HEAD = ["시스템", "기술", "검색키워드", "현재버전", "업데이트버전", "KISA링크"];
+const CSV_EXAMPLE = [
+  ["클라우드 운영 서버", "Windows Server", "windows, microsoft, 윈도우", "2022", "", ""],
+  ["클라우드 운영 서버", "PostgreSQL", "postgres", "16.4", "", ""],
+  ["내부 운영 서버", "Nginx", "nginx", "1.26.0", "1.26.2", "https://www.boho.or.kr/..."]
+];
+const csvCell = (v) => {
+  let s = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return `"${s.replace(/"/g, '""')}"`;
+};
+
+// RFC 4180 형식 CSV 파싱 (따옴표, 쉼표, 줄바꿈 포함 값 지원)
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  const src = String(text).replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quoted) {
+      if (c === '"') {
+        if (src[i + 1] === '"') { cell += '"'; i++; }
+        else quoted = false;
+      } else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && src[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim() !== ""));
+}
+
+// 엑셀 기본 저장(CP949)과 UTF-8 모두 지원
+async function readCsvFile(file) {
+  const buf = await file.arrayBuffer();
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+  catch { return new TextDecoder("euc-kr").decode(buf); }
+}
+
+$("csvTemplate").addEventListener("click", () => {
+  const rows = [CSV_HEAD];
+  for (const s of edit) {
+    for (const t of s.techs || []) {
+      rows.push([s.name, t.name, (t.aliases || []).join(", "), t.currentVersion || "", t.targetVersion || "", t.advisoryLink || ""]);
+    }
+  }
+  if (rows.length === 1) rows.push(...CSV_EXAMPLE);
+  const csv = "\uFEFF" + rows.map(r => r.map(csvCell).join(",")).join("\r\n");
+  downloadFile(`systems-template-${isoDay()}.csv`, csv, "text/csv;charset=utf-8");
+  note("CSV 양식을 받았습니다. 엑셀에서 한 줄에 기술 하나씩 입력한 뒤 'CSV 불러오기'로 등록하세요.");
+});
+
+$("csvImport").addEventListener("click", () => { $("csvFile").value = ""; $("csvFile").click(); });
+$("csvFile").addEventListener("change", async () => {
+  const file = $("csvFile").files?.[0];
+  if (!file) return;
+  let rows;
+  try { rows = parseCsv(await readCsvFile(file)); }
+  catch (err) { return alert("CSV를 읽지 못했습니다: " + err.message); }
+  if (!rows.length) return note("CSV에 내용이 없습니다.");
+
+  const norm = (h) => String(h || "").replace(/\s+/g, "").toLowerCase();
+  const head = rows[0].map(norm);
+  const find = (...names) => head.findIndex(h => names.includes(h));
+  let col = {
+    sys: find("시스템", "시스템명", "system"),
+    tech: find("기술", "기술명", "제품", "tech", "name"),
+    aliases: find("검색키워드", "키워드", "aliases", "keywords"),
+    cur: find("현재버전", "버전", "currentversion", "version"),
+    target: find("업데이트버전", "목표버전", "targetversion"),
+    link: find("kisa링크", "링크", "advisorylink", "link")
+  };
+  let body = rows.slice(1);
+  if (col.sys < 0 || col.tech < 0) {
+    // 머리글이 없으면 양식 순서(시스템, 기술, 키워드, 현재, 업데이트, 링크)로 간주
+    col = { sys: 0, tech: 1, aliases: 2, cur: 3, target: 4, link: 5 };
+    body = rows;
+  }
+  const get = (r, i) => {
+    const v = i >= 0 ? String(r[i] ?? "").trim() : "";
+    return /^'[=+\-@]/.test(v) ? v.slice(1) : v;
+  };
+
+  let addedSys = 0, addedTech = 0, updatedTech = 0, skipped = 0;
+  for (const r of body) {
+    const sysName = get(r, col.sys);
+    const techName = get(r, col.tech);
+    if (!sysName || !techName) { skipped++; continue; }
+    let sys = edit.find(s => (s.name || "").trim().toLowerCase() === sysName.toLowerCase());
+    if (!sys) {
+      sys = { id: `sys-${Date.now()}-${++uidSeq}`, name: sysName, techs: [] };
+      edit.push(sys);
+      addedSys++;
+    }
+    sys.techs = sys.techs || [];
+    const aliases = get(r, col.aliases).split(",").map(x => x.trim()).filter(Boolean);
+    const link = get(r, col.link);
+    const fields = {
+      currentVersion: get(r, col.cur),
+      targetVersion: get(r, col.target),
+      advisoryLink: safeUrl(link) ? link : ""
+    };
+    let tech = sys.techs.find(t => (t.name || "").trim().toLowerCase() === techName.toLowerCase());
+    if (tech) {
+      // 비어 있지 않은 칸만 덮어씀
+      for (const [k, v] of Object.entries(fields)) if (v) tech[k] = v;
+      if (aliases.length) tech.aliases = [...new Set([...(tech.aliases || []), ...aliases])];
+      updatedTech++;
+    } else {
+      sys.techs.push({ id: `tech-${Date.now()}-${++uidSeq}`, name: techName, aliases: [...new Set(aliases)], ...fields, updatedAt: "" });
+      addedTech++;
+    }
+    open.add(sys.id);
+  }
+  if (!addedTech && !updatedTech) return note(`등록할 행이 없습니다. '시스템'과 '기술' 칸을 채워 주세요. (건너뜀 ${skipped}행)`);
+  setDirty(true);
+  renderSystems();
+  note(`CSV 불러오기: 시스템 ${addedSys}개 추가, 기술 ${addedTech}개 추가 · ${updatedTech}개 수정${skipped ? `, ${skipped}행 건너뜀` : ""}. 확인 후 '저장'을 눌러 주세요.`);
+});
+
 /* ───────── 보고서 설정 · 복사 · 내보내기 ───────── */
 const DEFAULT_TEMPLATE = `안녕하십니까
 [작성자명] 연구원입니다.
@@ -791,7 +915,12 @@ $("expMd").addEventListener("click", () => {
 $("expCsv").addEventListener("click", () => {
   const days = periodDays();
   const { pending, done } = collectReportItems(days);
-  const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  // CSV 수식 인젝션 방지: =, +, -, @, 탭, CR로 시작하는 값은 앞에 '를 붙여 문자열로 취급
+  const q = (v) => {
+    let s = String(v ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
   const rows = [["구분", "시스템", "기술", "현재/변경전버전", "목표/변경후버전", "일시", "상태", "관련KISA공지", "CVE", "KISA링크"]];
   for (const { system, tech: t } of pending) {
     const cves = [...new Set(t.posts.flatMap(p => p.cves || []))].join("; ");
@@ -971,8 +1100,31 @@ $("guideClose").addEventListener("click", () => { $("guide").hidden = true; loca
 $("help").addEventListener("click", () => { $("guide").hidden = false; localStorage.removeItem(GUIDE); showTab("issues"); window.scrollTo({ top: 0, behavior: "smooth" }); });
 
 /* ───────── 시작 ───────── */
+const fmtDateTime = (v) => {
+  if (!v) return "";
+  const d = new Date(v);
+  if (isNaN(d)) return v;
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+function renderLastCollect(h) {
+  const el = $("lastCollect");
+  if (!el) return;
+  const ok = h?.lastCollectAt ? fmtDateTime(h.lastCollectAt) : "";
+  el.textContent = `마지막 수집: ${ok || "없음"}`;
+  const failedLater = h?.lastErrorAt && (!h.lastCollectAt || new Date(h.lastErrorAt) > new Date(h.lastCollectAt));
+  el.classList.toggle("ok", Boolean(ok) && !failedLater);
+  el.classList.toggle("warn", Boolean(failedLater));
+  el.dataset.tip = failedLater
+    ? `마지막 수집 시도 실패 (${fmtDateTime(h.lastErrorAt)}): ${h.lastError || "알 수 없는 오류"}`
+    : "KISA 보안공지를 마지막으로 수집(연결)한 시각입니다.";
+}
 async function health() {
-  try { const h = await api("/api/health"); $("health").textContent = h.collecting ? "수집 중" : "● 수집 서비스 정상"; $("health").classList.add("ok"); }
+  try {
+    const h = await api("/api/health");
+    $("health").textContent = h.collecting ? "수집 중" : "● 수집 서비스 정상"; $("health").classList.add("ok");
+    renderLastCollect(h);
+  }
   catch { $("health").textContent = "● 연결 오류"; $("health").classList.remove("ok"); }
 }
 showTab(location.hash.slice(1));

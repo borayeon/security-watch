@@ -18,11 +18,23 @@ function Test-Server {
 }
 function Start-Server {
   if (Test-Server) { return }
+  # 의존성이 없으면 먼저 설치 (start.bat과 동일하게 동작)
+  if (-not (Test-Path (Join-Path $root "node_modules"))) {
+    $notify.Text = "Security Watch: 최초 설치 중"
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c npm install >> logs\server.log 2>&1" -WindowStyle Hidden -WorkingDirectory $root -Wait
+  }
   Start-Process -FilePath "cmd.exe" -ArgumentList "/c node src\server.js >> logs\server.log 2>&1" -WindowStyle Hidden -WorkingDirectory $root
 }
 function Stop-Server {
+  # 3080 포트를 쓰는 프로세스 중 Security Watch 서버(node ... src\server.js)만 종료
   Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
-    ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+    Select-Object -ExpandProperty OwningProcess -Unique |
+    ForEach-Object {
+      $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $_" -ErrorAction SilentlyContinue
+      if ($proc -and $proc.Name -eq "node.exe" -and $proc.CommandLine -match 'src[\\/]server\.js') {
+        Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue
+      }
+    }
 }
 function Open-Dashboard {
   try { Start-Process "msedge" -ArgumentList "--app=$url" } catch { Start-Process $url }
