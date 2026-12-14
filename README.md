@@ -3,6 +3,7 @@
 KISA 보호나라 보안공지 RSS와 상세 본문을 주기적으로 수집하고, 시스템별로 등록한 기술·버전과 매칭해 조치 대상과 진행 현황을 관리하는 로컬 웹 대시보드입니다.
 
 ---
+<img width="1245" height="763" alt="image" src="https://github.com/user-attachments/assets/4bf8408f-aa7d-4955-adb9-6aa13a50cd37" />
 
 ## 주요 기능
 
