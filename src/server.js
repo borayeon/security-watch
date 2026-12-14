@@ -241,6 +241,22 @@ app.get("/api/health", (_req, res) => res.json({
   lastError: lastError?.message || ""
 }));
 app.get("/api/stats", (_req, res) => res.json(buildStats()));
+app.get("/api/alerts/tray", (_req, res) => {
+  const sevMap = { critical: "긴급", high: "높음", medium: "중간", low: "낮음" };
+  const byPost = new Map();
+  for (const s of overview()) {
+    for (const t of s.techs || []) {
+      for (const p of t.posts || []) {
+        const cur = byPost.get(p.id) || { id: p.id, sev: sevMap[p.severity] || "", title: p.title, techs: new Set() };
+        cur.techs.add(t.name);
+        byPost.set(p.id, cur);
+      }
+    }
+  }
+  const clean = (v) => String(v || "").replace(/[\t\r\n]+/g, " ").trim();
+  const lines = [...byPost.values()].map(x => `${clean(x.id)}\t${clean(x.sev)}\t${clean([...x.techs].join(", "))}\t${clean(x.title)}`);
+  res.type("text/plain; charset=utf-8").send(lines.join("\n"));
+});
 app.post("/api/refresh", (_req, res) => {
   try {
     syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });

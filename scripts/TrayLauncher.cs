@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -41,6 +42,11 @@ namespace SecurityWatchLauncher
         private static System.Windows.Forms.Timer _timer;
         private static bool? _lastState;
         private static int _checking;
+        private static int _tickCount;
+        private static int _checkingAlerts;
+        private static bool _alertsInitialized;
+        private static readonly HashSet<string> _seenPostIds = new HashSet<string>();
+        private static string _seenFilePath;
         private static volatile bool _restarting;
         private static volatile bool _exiting;
 
@@ -100,6 +106,8 @@ namespace SecurityWatchLauncher
 
             _exeDir = Path.GetDirectoryName(Application.ExecutablePath);
             _logPath = Path.Combine(_exeDir, "logs", "server.log");
+            _seenFilePath = Path.Combine(_exeDir, "data", "tray-seen.txt");
+            LoadSeenPostIds();
             bool noBrowser = Array.Exists(args, a => string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase));
             LoadEnvConfig(Path.Combine(_exeDir, ".env"));
             string connectHost = (_host == "0.0.0.0" || _host == "::") ? "127.0.0.1" : _host;
@@ -150,12 +158,14 @@ namespace SecurityWatchLauncher
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("대시보드 열기", null, (s, e) => OpenDashboard());
                 menu.Items.Add("폴더 열기", null, (s, e) => OpenFolder());
+                menu.Items.Add("알림 테스트", null, (s, e) => ShowTestAlert());
                 menu.Items.Add("서버 재시작", null, (s, e) => RestartServerAsync());
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("종료 (서버 중지)", null, (s, e) => ExitApp());
 
                 _notify.ContextMenuStrip = menu;
                 _notify.DoubleClick += (s, e) => OpenDashboard();
+                _notify.BalloonTipClicked += (s, e) => OpenDashboard();
 
                 _timer = new System.Windows.Forms.Timer { Interval = 5000 };
                 _timer.Tick += (s, e) => RefreshStatusAsync();
@@ -177,7 +187,8 @@ namespace SecurityWatchLauncher
                         if (ready)
                         {
                             if (!noBrowser) OpenDashboard();
-                            _notify.ShowBalloonTip(3000, "Security Watch", "백그라운드에서 구동 중입니다. 트레이 아이콘을 우클릭하세요.", ToolTipIcon.Info);
+                            _notify.ShowBalloonTip(3000, "Security Watch", "백그라운드에서 구동 중입니다. 신규 보안공지가 감지되면 Windows 알림으로 알려드립니다.", ToolTipIcon.Info);
+                            CheckNewAlertsAsync();
                         }
                     });
                 });
@@ -543,6 +554,8 @@ namespace SecurityWatchLauncher
         private static void RefreshStatusAsync()
         {
             if (_exiting || _restarting) return;
+            int tick = Interlocked.Increment(ref _tickCount);
+            if (tick % 12 == 0) CheckNewAlertsAsync();
             if (Interlocked.CompareExchange(ref _checking, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -554,6 +567,117 @@ namespace SecurityWatchLauncher
                 finally
                 {
                     Interlocked.Exchange(ref _checking, 0);
+                }
+            });
+        }
+
+        private static void LoadSeenPostIds()
+        {
+            try
+            {
+                if (!File.Exists(_seenFilePath)) return;
+                foreach (var line in File.ReadAllLines(_seenFilePath, Encoding.UTF8))
+                {
+                    var id = line.Trim();
+                    if (!string.IsNullOrEmpty(id)) _seenPostIds.Add(id);
+                }
+                _alertsInitialized = true;
+            }
+            catch { }
+        }
+
+        private static void SaveSeenPostIds()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_seenFilePath));
+                File.WriteAllLines(_seenFilePath, _seenPostIds, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private static void ShowTestAlert()
+        {
+            if (_notify == null) return;
+            _notify.ShowBalloonTip(
+                6000,
+                "[Security Watch] 신규 보안공지 (높음)",
+                "Windows Server — [테스트] Microsoft 정기 보안 업데이트 권고 (클릭하여 대시보드 열기)",
+                ToolTipIcon.Warning
+            );
+        }
+
+        private static void CheckNewAlertsAsync()
+        {
+            if (_exiting || _restarting) return;
+            if (Interlocked.CompareExchange(ref _checkingAlerts, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(_url + "/api/alerts/tray");
+                    req.Method = "GET";
+                    req.Timeout = 3000;
+                    req.ReadWriteTimeout = 3000;
+                    string body;
+                    using (var res = (HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
+                    {
+                        if ((int)res.StatusCode != 200) return;
+                        body = sr.ReadToEnd();
+                    }
+
+                    var fresh = new List<string[]>();
+                    bool dirtySeen = false;
+                    foreach (var raw in body.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var cols = raw.Split('\t');
+                        if (cols.Length < 4) continue;
+                        string id = cols[0].Trim();
+                        if (string.IsNullOrEmpty(id)) continue;
+                        if (_seenPostIds.Add(id))
+                        {
+                            dirtySeen = true;
+                            if (_alertsInitialized) fresh.Add(cols);
+                        }
+                    }
+
+                    if (!_alertsInitialized)
+                    {
+                        _alertsInitialized = true;
+                        SaveSeenPostIds();
+                        return;
+                    }
+                    if (dirtySeen) SaveSeenPostIds();
+                    if (fresh.Count == 0) return;
+
+                    var first = fresh[0];
+                    string sev = first[1];
+                    string techs = first[2];
+                    string title = first[3];
+                    bool isUrgent = false;
+                    foreach (var row in fresh)
+                    {
+                        if (row[1] == "긴급" || row[1] == "높음") { isUrgent = true; break; }
+                    }
+
+                    string tipTitle = fresh.Count == 1
+                        ? "[Security Watch] 신규 보안공지" + (string.IsNullOrEmpty(sev) ? "" : " (" + sev + ")")
+                        : "[Security Watch] 신규 보안공지 " + fresh.Count + "건";
+                    string tipText = (string.IsNullOrEmpty(techs) ? "" : techs + " — ") + title
+                        + (fresh.Count > 1 ? " 외 " + (fresh.Count - 1) + "건" : "");
+                    if (tipText.Length > 240) tipText = tipText.Substring(0, 237) + "...";
+
+                    RunOnUi(() =>
+                    {
+                        if (_exiting || _notify == null) return;
+                        _notify.ShowBalloonTip(7000, tipTitle, tipText, isUrgent ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                    });
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _checkingAlerts, 0);
                 }
             });
         }
