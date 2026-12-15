@@ -1514,7 +1514,7 @@ $("collect").addEventListener("click", async () => {
   b.disabled = true; b.textContent = "수집 중...";
   try {
     const r = await api("/api/collect", { method: "POST" });
-    note(r.skipped ? "이미 수집 중입니다." : `수집 완료 · 신규 ${r.inserted}건 / 관련 ${r.matched}건 / 메일 ${r.notified}건`);
+    note(r.skipped ? "이미 수집 중입니다." : `수집 완료 · 신규 ${r.inserted}건 / 관련 ${r.matched}건 / 알림 ${r.notified}건`);
     await loadSystems(true); await Promise.all([loadStats(), loadPosts(), health()]);
     checkNew();
   } catch (err) { alert("수집 실패: " + err.message); }
