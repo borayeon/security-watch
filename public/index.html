@@ -139,11 +139,13 @@
       <div class="filter-bar card">
         <input id="search" placeholder="🔍 제목 · 내용 · 기술 · CVE 검색" data-tip="공지 제목·내용·관련 기술명·CVE로 검색합니다.">
         <select id="relevance" data-tip="'관련 공지'만 보면 우리 환경과 관련된 공지만 추립니다."><option value="matched">관련 공지</option><option value="all">전체 공지</option><option value="unmatched">비관련 공지</option></select>
-        <select id="status" data-tip="처리 상태별로 필터링합니다."><option value="all">모든 상태</option><option>미확인</option><option>확인 중</option><option>조치 필요</option><option>조치 완료</option><option>영향 없음</option></select>
+        <select id="status" hidden data-tip="처리 상태별로 필터링합니다."><option value="all">모든 상태</option><option>미확인</option><option>확인 중</option><option>조치 필요</option><option>조치 완료</option><option>영향 없음</option></select>
         <select id="severity" data-tip="심각도별로 필터링합니다. (긴급: CVSS 9.0 이상, 높음: 7.0 이상, 중간: 4.0 이상)"><option value="all">모든 심각도</option><option value="critical">긴급</option><option value="high">높음</option><option value="medium">중간</option><option value="low">낮음</option><option value="none">미분류</option></select>
         <label class="chk" data-tip="시스템 관리에 등록한 기술 이름·키워드를 파란색으로 강조합니다. (검색어는 노란색)"><input type="checkbox" id="kwHl" checked> 내 키워드 강조</label>
         <span id="postCount" class="muted post-count"></span>
       </div>
+      <div id="statusChips" class="status-chips" role="tablist" aria-label="처리 상태"></div>
+      <div id="relNotice" class="rel-notice" hidden></div>
       <div id="posts" class="card list"></div>
     </section>
 

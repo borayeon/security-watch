@@ -796,6 +796,48 @@ main { max-width: 1140px; width: 100%; margin: 0 auto; padding: 24px 28px 44px; 
 .act-date { padding: 5px 7px; font-size: 12px; width: 128px; color: var(--ink-2); }
 .post-ctrl select { padding: 5px 8px; font-size: 12px; }
 
+/* 처리 상태 필터 칩 · 상태 색 */
+.status-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 8px; }
+.st-chip {
+  --c: var(--muted); --cb: var(--surface-2);
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--surface);
+  color: var(--ink-2); font-size: 12.5px; font-weight: 500; cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s, box-shadow .12s;
+}
+.st-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.st-chip b { font-weight: 700; color: var(--c); min-width: 1ch; text-align: right; }
+.st-chip:hover { border-color: var(--c); background: var(--cb); }
+.st-chip.on { background: var(--c); border-color: var(--c); color: #fff; box-shadow: 0 2px 6px rgba(15, 23, 42, .18); }
+.st-chip.on .dot { background: #fff; }
+.st-chip.on b { color: #fff; }
+.st-all { --c: var(--navy); --cb: #f1f5f9; }
+.st-unread, .st-filter-unread { --c: var(--blue); --cb: var(--blue-soft); }
+.st-checking, .st-filter-checking { --c: #7c3aed; --cb: #f5f3ff; }
+.st-needed, .st-filter-needed { --c: var(--danger); --cb: var(--danger-bg); }
+.st-done, .st-filter-done { --c: var(--good); --cb: var(--good-bg); }
+.st-na, .st-filter-na { --c: #64748b; --cb: #f1f5f9; }
+
+.list[class*="st-filter-"]:not(.st-filter-all) { border-top: 3px solid var(--c); }
+
+.st-sel { border-color: var(--c); color: var(--c); background: var(--cb); font-weight: 600; }
+.post.st-needed { box-shadow: inset 3px 0 0 var(--danger); padding-left: 12px; padding-right: 12px; margin: 0 -12px; }
+.post.flash { animation: stflash 2.2s ease-out; }
+@keyframes stflash {
+  0%, 25% { background: var(--cb); box-shadow: inset 4px 0 0 var(--c); }
+  100% { background: transparent; }
+}
+
+.rel-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 0 0 8px; padding: 9px 12px;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px;
+  font-size: 12.5px; color: #92400e;
+}
+.rel-notice .muted { color: #a16207; }
+.rel-notice button { flex: none; }
+
 mark { background: #fef08a; color: inherit; border-radius: 2px; padding: 0 1px; }
 mark.kw { background: #dbeafe; color: #1e40af; font-weight: 600; border-radius: 3px; padding: 0 2px; }
 

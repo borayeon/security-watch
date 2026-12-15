@@ -191,8 +191,10 @@ async function saveAll(silent = false) {
 }
 
 /* ───────── 이슈 탭 ───────── */
+// 처리 상태별 색 구분용 키
+const ST_KEY = { "미확인": "unread", "확인 중": "checking", "조치 필요": "needed", "조치 완료": "done", "영향 없음": "na" };
 function statusSelect(p) {
-  return `<span class="post-ctrl"><input type="date" class="act-date" data-post-date="${esc(p.id)}" value="${esc(toDateVal(p.action_date))}" data-tip="조치 일자 (조치 완료·영향 없음 선택 시 오늘 날짜가 자동 기록되며 직접 수정 가능)"><select data-post="${esc(p.id)}" data-tip="공지 처리 상태. '조치 완료' 또는 '영향 없음'으로 바꾸면 이슈에서 빠집니다.">${STATUSES.map(s => `<option ${p.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></span>`;
+  return `<span class="post-ctrl"><input type="date" class="act-date" data-post-date="${esc(p.id)}" value="${esc(toDateVal(p.action_date))}" data-tip="조치 일자 (조치 완료·영향 없음 선택 시 오늘 날짜가 자동 기록되며 직접 수정 가능)"><select class="st-sel st-${ST_KEY[p.status] || "unread"}" data-post="${esc(p.id)}" data-tip="공지 처리 상태. '조치 완료' 또는 '영향 없음'으로 바꾸면 이슈에서 빠집니다.">${STATUSES.map(s => `<option ${p.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></span>`;
 }
 // 펼친 공지 한 건: 이 시스템·기술에서만 처리하는 버튼 (공지 전체 상태는 보안공지 탭에서)
 function postRow(p, newIds, key, kind) {
@@ -474,6 +476,19 @@ function renderSystems() {
   }
   const postCount = new Map(data.flatMap(s => s.techs).map(t => [t.id, t.posts.length]));
   const isIssue = (t) => needs(t) || (postCount.get(t.id) || 0) > 0;
+  const savedTech = new Map(data.flatMap(s => s.techs).map(t => [t.id, t]));
+  // 업데이트가 필요 없지만 미처리 공지가 남은 기술: 이 시스템에서 공지를 정리하는 버튼
+  const ackBtn = (s, t) => {
+    const n = postCount.get(t.id) || 0;
+    if (!n || needs(t)) return "";
+    const saved = savedTech.get(t.id);
+    if (saved && String(saved.currentVersion || "") !== String(t.currentVersion || "")) return "";
+    const patched = !!saved?.patched;
+    const tip = patched
+      ? `해결 버전 이상을 사용 중입니다. 관련 공지 ${n}건을 이 시스템에서 '조치 완료'로 정리합니다.`
+      : `조치를 마쳤으면 누르세요. 관련 공지 ${n}건을 이 시스템에서 '조치 완료'로 정리합니다.`;
+    return `<button class="done small" data-item-ack="${esc(s.id)}|${esc(t.id)}|done" data-tip="${esc(tip)}">${patched ? "확인 완료" : "조치 완료"}</button>`;
+  };
   $("systems").innerHTML = edit.map((s, si) => {
     const cnt = s.techs.filter(isIssue).length;
     const isOpen = open.has(s.id);
@@ -508,6 +523,7 @@ function renderSystems() {
             <span class="tgt-cell">${targetCell(t)}</span>
             <span class="row-actions">
               <button class="done small" data-done="${esc(s.id)}|${esc(t.id)}" ${needs(t) ? "" : "hidden"} data-tip="업데이트를 마쳤으면 누르세요. 현재 버전이 ${esc(target || "업데이트할 버전")}(으)로 갱신됩니다.">완료</button>
+              ${ackBtn(s, t)}
               <button class="ghost small ${adv ? "on" : ""}" data-adv="${esc(key)}" data-tip="검색 키워드, 버전 직접 지정, 조치 일자, KISA 링크 (선택 사항)">설정 ${adv ? "▴" : "▾"}</button>
               <button class="ghost danger small" data-deltech="${si}|${ti}" data-tip="이 기술 삭제 (저장 시 반영)">삭제</button>
             </span>
@@ -554,6 +570,8 @@ document.addEventListener("input", (e) => {
     const row = el.closest(".tech");
     const doneBtn = row.querySelector("[data-done]");
     if (doneBtn) doneBtn.hidden = !needs(obj);
+    const ackBtnEl = row.querySelector("[data-item-ack]");
+    if (ackBtnEl) ackBtnEl.hidden = true;
     row.classList.toggle("issue-row", needs(obj));
     const cell = row.querySelector(".tgt-cell");
     if (cell) cell.innerHTML = targetCell(obj);
@@ -731,7 +749,9 @@ document.addEventListener("change", async (e) => {
   if (el.dataset.post) {
     try {
       clearNewId(el.dataset.post);
+      el.className = `st-sel st-${ST_KEY[el.value] || "unread"}`;
       const r = await api(`/api/posts/${enc(el.dataset.post)}/status`, { method: "PATCH", body: JSON.stringify({ status: el.value }) });
+      lastChanged = { id: el.dataset.post, status: el.value };
       const dateInput = el.closest(".post-ctrl")?.querySelector("[data-post-date]");
       if (dateInput && r.action_date !== undefined) dateInput.value = toDateVal(r.action_date);
       await Promise.all([loadSystems(), loadStats()]);
@@ -1374,20 +1394,32 @@ async function loadPosts() {
   const terms = q.split(/\s+/).filter(Boolean).slice(0, 8);
   // 검색어가 있으면 '관련 공지' 필터와 상관없이 전체 공지에서 찾음
   const rel = q ? "all" : $("relevance").value;
-  const params = new URLSearchParams({ q, relevance: rel, status: $("status").value, severity: $("severity").value });
+  const status = $("status").value;
+  // 상태별 건수를 보여 주려고 상태는 화면에서 거름
+  const params = new URLSearchParams({ q, relevance: rel, status: "all", severity: $("severity").value });
   const openDetails = new Set([...document.querySelectorAll("#posts details[open]")].map(d => d.dataset.pid));
-  let posts;
-  try { posts = await api("/api/posts?" + params); }
+  let all, unmatched = [];
+  try {
+    [all, unmatched] = await Promise.all([
+      api("/api/posts?" + params),
+      rel === "matched" ? api("/api/posts?relevance=unmatched&status=all&severity=all") : Promise.resolve([])
+    ]);
+  }
   catch (err) { $("posts").innerHTML = `<div class="empty">공지를 불러오지 못했습니다: ${esc(err.message)}</div>`; return; }
   if (seq !== postsSeq) return; // 더 최근 검색이 있으면 이전 응답은 버림
+  const posts = status === "all" ? all : all.filter(p => p.status === status);
+  renderStatusChips(all, status);
+  renderRelNotice(all, unmatched, rel === "matched" && !q);
+  $("posts").className = `card list st-filter-${status === "all" ? "all" : ST_KEY[status]}`;
   $("postCount").textContent = q
     ? `'${q}' 검색 결과 ${posts.length}건 (전체 공지에서 검색)`
-    : `${posts.length}건`;
+    : `${status === "all" ? "" : `'${status}' `}${posts.length}건`;
   const newIds = getNewIds();
   const kw = $("kwHl")?.checked === false ? [] : myKeywords();
   $("posts").innerHTML = posts.length ? posts.map(p => {
     const isNew = newIds.has(p.id);
-    return `<article class="post ${isNew ? "is-new" : ""}">
+    const flash = lastChanged?.id === p.id ? "flash" : "";
+    return `<article class="post st-${ST_KEY[p.status] || "unread"} ${isNew ? "is-new" : ""} ${flash}" data-pid="${esc(p.id)}">
       <div>
         <h3>${isNew ? `<span class="badge new">NEW</span> ` : ""}<a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${highlight(p.title, terms, kw)}</a></h3>
         <div class="meta">${sevBadge(p)}<span>${esc(fmtDate(p.published_at) || "게시일 미확인")}</span>
@@ -1402,8 +1434,41 @@ async function loadPosts() {
       </div>
       ${statusSelect(p)}
     </article>`;
-  }).join("") : `<div class="empty">${q ? `'${esc(q)}'에 해당하는 공지가 없습니다.<br><span class="muted">다른 단어로 검색하거나 상태 필터를 '모든 상태'로 바꿔 보세요.</span>` : "조건에 맞는 공지가 없습니다."}</div>`;
+  }).join("") : `<div class="empty">${q ? `'${esc(q)}'에 해당하는 공지가 없습니다.<br><span class="muted">다른 단어로 검색하거나 상태 필터를 '전체'로 바꿔 보세요.</span>` : status !== "all" ? `'${esc(status)}' 상태인 공지가 없습니다.` : "조건에 맞는 공지가 없습니다."}</div>`;
+  // 방금 상태를 바꾼 공지가 다른 필터로 빠졌으면 어디로 갔는지 알려 줌
+  if (lastChanged && !posts.some(p => p.id === lastChanged.id) && status !== "all") {
+    note(`'${lastChanged.status}'(으)로 바뀌어 '${status}' 목록에서 빠졌습니다. 위의 '${lastChanged.status}' 탭에서 볼 수 있습니다.`);
+  }
+  lastChanged = null;
 }
+let lastChanged = null; // { id, status } 방금 상태를 바꾼 공지 (다시 그릴 때 강조)
+
+// 상태 탭: 전체 · 미확인 · 확인 중 · 조치 필요 · 조치 완료 · 영향 없음 (건수 포함)
+function renderStatusChips(all, cur) {
+  const count = (s) => s === "all" ? all.length : all.filter(p => p.status === s).length;
+  $("statusChips").innerHTML = ["all", ...STATUSES].map(s => {
+    const key = s === "all" ? "all" : ST_KEY[s];
+    const on = s === cur;
+    return `<button type="button" role="tab" aria-selected="${on}" class="st-chip st-${key} ${on ? "on" : ""}" data-status-chip="${esc(s)}">
+      <span class="dot"></span>${s === "all" ? "전체" : esc(s)}<b>${count(s)}</b></button>`;
+  }).join("");
+}
+// '관련 공지'로 보는 중일 때, 그보다 최신인 비관련 공지가 있으면 안내
+function renderRelNotice(matched, unmatched, show) {
+  const box = $("relNotice");
+  const latest = matched.reduce((m, p) => (p.published_at || "") > m ? p.published_at || "" : m, "");
+  const newer = show ? unmatched.filter(p => (p.published_at || "") > latest) : [];
+  box.hidden = !newer.length;
+  if (!newer.length) return;
+  box.innerHTML = `<span>ⓘ 등록한 기술과 관련 없어 숨겨진 <b>더 최근 공지 ${newer.length}건</b>이 있습니다.
+    <span class="muted">(${esc(newer.slice(0, 2).map(p => `${fmtDate(p.published_at)} ${p.title}`).join(" · "))}${newer.length > 2 ? " 외" : ""})</span></span>
+    <button type="button" class="ghost bordered small" data-show-all-posts>전체 공지 보기</button>`;
+}
+document.addEventListener("click", (e) => {
+  const chip = e.target.closest("[data-status-chip]");
+  if (chip) { $("status").value = chip.dataset.statusChip; loadPosts(); return; }
+  if (e.target.closest("[data-show-all-posts]")) { $("relevance").value = "all"; loadPosts(); }
+});
 let searchTimer;
 $("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadPosts, 250); });
 // 지난 공지 가져오기 (KISA 게시판 목록에서)

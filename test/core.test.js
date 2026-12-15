@@ -358,3 +358,19 @@ test("summary: 이슈 시스템·업데이트 필요·긴급·미처리 공지 �
   assert.equal(s.itemBySeverity.high, 2);
   assert.equal(s.postBySeverity.high, 1);
 });
+
+test("matcher: Windows·SQL 같은 일반 단어는 제목에서만 매칭", async () => {
+  const { baseName } = await import("../src/aliases.js");
+  assert.equal(baseName("Windows Server 2025"), "windows server");
+  assert.equal(baseName("SQL Server 2022"), "sql server");
+  const winSrv = { name: "Windows Server 2025" };
+  const sqlSrv = { name: "SQL Server 2022" };
+  const teamviewer = "TeamViewer 제품 보안 업데이트 권고\n개요 ... Windows용 TeamViewer 15.x 이하 버전에서 취약점 발생";
+  assert.equal(techMatches(teamviewer, winSrv), false);
+  const msMonthly = "2025년 12월 마이크로소프트 정기 보안 업데이트 권고\n영향받는 제품: Windows Server 2025, SQL Server 2022";
+  assert.equal(techMatches(msMonthly, winSrv), true);
+  assert.equal(techMatches(msMonthly, sqlSrv), true);
+  const pg = "PostgreSQL 제품 보안 업데이트 권고\nSQL Injection 취약점 (CVE-2025-0001)";
+  assert.equal(techMatches(pg, sqlSrv), false);
+  assert.equal(techMatches(pg, { name: "PostgreSQL" }), true);
+});

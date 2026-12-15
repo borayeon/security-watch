@@ -1,5 +1,5 @@
 import { getSystems } from "./systems.js";
-import { autoAliases } from "./aliases.js";
+import { autoAliases, GENERIC_KEYWORDS } from "./aliases.js";
 
 const ascii = (s) => /^[\x00-\x7f]+$/.test(s);
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -14,11 +14,16 @@ export function keywords(tech) {
 }
 
 // 영문 키워드는 단어 경계로 비교해 'node'가 다른 단어 일부에 걸리는 오탐을 줄임
+// text의 첫 줄은 제목: 'windows', 'microsoft' 같은 일반 단어는 제목에 있을 때만 일치로 봄
+// (기술명 자체는 일반 단어여도 본문까지 검색)
 export function techMatches(text, tech) {
   const hay = String(text || "").toLowerCase();
-  return keywords(tech).some(k => ascii(k)
-    ? new RegExp(`(^|[^a-z0-9])${reEsc(k)}($|[^a-z0-9])`).test(hay)
-    : hay.includes(k));
+  const title = hay.split("\n", 1)[0];
+  const name = String(tech?.name || "").trim().toLowerCase();
+  const hit = (k, s) => ascii(k)
+    ? new RegExp(`(^|[^a-z0-9])${reEsc(k)}($|[^a-z0-9])`).test(s)
+    : s.includes(k);
+  return keywords(tech).some(k => hit(k, GENERIC_KEYWORDS.has(k) && k !== name ? title : hay));
 }
 
 // 공지 1건과 일치하는 기술 목록 (같은 기술명은 하나로 묶고 시스템/버전을 합침)
