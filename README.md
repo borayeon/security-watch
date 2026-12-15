@@ -75,6 +75,7 @@ Copy-Item .env.example .env
 
 - `config/systems.json`이 없으면 최초 실행 시 `config/systems.example.json`을 복사해 자동 생성합니다.
 - `.env` 설정 없이도 RSS 수집·대시보드·Windows 알림은 정상 동작합니다.
+- KISA RSS에는 최신 공지 10건만 올라오므로, 처음 실행할 때 최근 90일 공지를 게시판 목록에서 한 번 가져옵니다. 새 기술을 등록하면 해당 기술명으로 지난 2년 공지를 검색해 가져오며, 보안공지 탭의 '지난 공지 가져오기'로 직접 실행할 수도 있습니다. (지난 공지는 메일을 보내지 않습니다)
 
 ### 주요 `.env` 옵션
 
@@ -85,6 +86,7 @@ Copy-Item .env.example .env
 | `POLL_CRON` | `*/15 * * * *` | KISA RSS 자동 수집 주기 |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `MAIL_TO` | (비어 있음) | 이메일 알림 발송용 SMTP 설정 |
 | `NOTIFY_EXISTING_ON_FIRST_RUN` | `false` | 최초 실행 시 기존 RSS 글 메일 발송 여부 |
+| `KISA_BACKFILL_DAYS` | `90` | 최초 실행 시 KISA 게시판에서 가져올 지난 공지 기간(일, 7~365) |
 | `NVD_API_KEY` / `NVD_LOOKUP` | (비어 있음) / `true` | NVD API 키 및 외부 CVSS 조회 활성화 여부 |
 
 ---

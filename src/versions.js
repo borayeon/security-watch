@@ -49,6 +49,7 @@ function isCompatibleVersion(cur, cand) {
 // - 현재 버전과 비교 가능한 체계의 후보만 사용 (연도 표기 vs 빌드 번호 혼용 제외)
 // - 현재 버전과 앞자리가 가장 많이 같은 계열의 해결 버전 중, 현재보다 높은 가장 낮은 버전
 // - 같은 계열이 없으면 현재보다 높은 버전 중 가장 낮은 것, 현재 버전이 없으면 가장 높은 것
+// - 공지가 여러 건이면 공지별로 구한 버전 중 가장 높은 것 (16.5, 16.16 → 16.16이어야 둘 다 해결)
 // 반환: null(정보 없음) | { ver, post } | { patched: true }
 export function autoTargetVersion(tech, posts = []) {
   const cur = parseVersion(tech.currentVersion);
@@ -65,6 +66,18 @@ export function autoTargetVersion(tech, posts = []) {
   if (!candidates.length) return null;
   const pick = (list, highest) => list.sort((a, b) => compareVersions(a.ver, b.ver) * (highest ? -1 : 1))[0];
   if (!cur) return pick(candidates, true);
+  // 공지마다 필요한 해결 버전을 구한 뒤, 그중 가장 높은 버전 (모든 공지를 한 번에 해결)
+  const byPost = new Map();
+  for (const c of candidates) byPost.set(c.post, [...(byPost.get(c.post) || []), c]);
+  const results = [...byPost.values()].map(list => targetForPost(cur, list)).filter(Boolean);
+  const needed = results.filter(r => r.ver);
+  if (needed.length) return pick(needed, true);
+  return results.length ? { ver: "", post: "", patched: true } : null;
+}
+
+// 공지 1건의 해결 버전 후보 중 현재 버전에 맞는 것
+function targetForPost(cur, candidates) {
+  const pick = (list) => list.sort((a, b) => compareVersions(a.ver, b.ver))[0];
   const comparable = candidates.filter(c => isCompatibleVersion(cur, parseVersion(c.ver)));
   if (!comparable.length) return null;
   // 현재 버전과 가장 가까운 계열의 해결 버전만 사용
@@ -75,5 +88,5 @@ export function autoTargetVersion(tech, posts = []) {
   const higher = pool.filter(c => compareVersions(c.ver, cur) > 0);
   // 해결 버전이 있지만 모두 현재 버전 이하 → 이미 조치된 상태
   if (!higher.length) return { ver: "", post: "", patched: true };
-  return pick(higher, false);
+  return pick(higher);
 }

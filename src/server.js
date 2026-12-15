@@ -7,7 +7,7 @@ import sea from "node:sea";
 import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta } from "./db.js";
 import { matchTechnologies, techMatches, keywords } from "./matcher.js";
 import { getSystems, saveSystems, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate } from "./systems.js";
-import { collectKisa } from "./collector.js";
+import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
@@ -221,6 +221,23 @@ async function runCollection() {
   } finally { collecting = false; }
 }
 
+// 지난 공지 가져오기는 한 번에 하나씩 차례로 실행
+let backfillQueue = Promise.resolve();
+let backfilling = false;
+function queueBackfill(opts) {
+  const job = backfillQueue.then(async () => {
+    backfilling = true;
+    try {
+      const r = await backfillKisa(opts);
+      if (r.inserted) { recomputeSeverities(); runSeverityLookup(); }
+      return r;
+    } finally { backfilling = false; }
+  });
+  backfillQueue = job.catch(() => {});
+  return job;
+}
+const techNames = (list) => new Set(list.flatMap(s => s.techs || []).map(t => String(t.name || "").trim()).filter(Boolean));
+
 function buildStats(systems = overview()) {
   const dbStats = getStats();
   const summary = summarizeOverview(systems);
@@ -236,6 +253,7 @@ app.get("/api/health", (_req, res) => res.json({
   ok: true,
   collecting,
   enriching: isEnriching(),
+  backfilling,
   lastCollectAt: getMeta("last_collect_at") || "",
   lastErrorAt: lastError?.at || "",
   lastError: lastError?.message || ""
@@ -291,7 +309,9 @@ app.patch("/api/posts/:id/status", (req, res) => {
   if (actionDate !== undefined && actionDate !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(String(actionDate))) {
     return res.status(400).json({ error: "조치 일자 형식은 YYYY-MM-DD여야 합니다." });
   }
-  const updated = updateStatus(req.params.id, status, actionDate);
+  // 다시 처리 전 상태로 바꾸면 조치 일자도 비움 (일자를 같이 보낸 경우는 그 값 사용)
+  const date = actionDate === undefined && status !== undefined && OPEN.has(status) ? "" : actionDate;
+  const updated = updateStatus(req.params.id, status, date);
   if (!updated) return res.status(404).json({ error: "공지를 찾을 수 없습니다." });
   // 보안공지에서 다시 '미확인/확인 중/조치 필요'로 바꾸면 모든 시스템에서 다시 이슈로 보이게 함
   if (status !== undefined && OPEN.has(status)) unackPosts(null, null, [req.params.id]);
@@ -301,11 +321,18 @@ app.patch("/api/posts/:id/status", (req, res) => {
 app.get("/api/systems", (_req, res) => res.json(overview()));
 app.put("/api/systems", (req, res) => {
   try {
+    const before = techNames(getSystems());
     saveSystems(req.body);
     recompute();
     const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
     syncPostStatus(openMatchedIds);
     res.json(overview());
+    // 새로 등록한 기술은 지난 2년 공지를 제목으로 검색해 가져옴 (RSS에는 최신 10건만 있음)
+    for (const name of techNames(getSystems())) {
+      if (before.has(name)) continue;
+      queueBackfill({ keyword: name, days: 730, maxPages: 3 })
+        .catch(err => console.warn(`[BACKFILL] '${name}' 검색 실패: ${err.message}`));
+    }
   }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -371,6 +398,12 @@ app.post("/api/systems/:sid/techs/:tid/unack", (req, res) => {
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
+// 지난 공지 가져오기: { days } (7~365일)
+app.post("/api/backfill", async (req, res) => {
+  const days = Math.min(365, Math.max(7, Number(req.body?.days) || 90));
+  try { res.json(await queueBackfill({ days, maxPages: 40 })); }
+  catch (error) { res.status(502).json({ error: error.message }); }
+});
 app.post("/api/collect", async (_req, res) => {
   try { res.json(await runCollection()); }
   catch (error) { console.error("[RSS]", error); res.status(502).json({ error: error.message }); }
@@ -414,6 +447,13 @@ async function start() {
     console.log(`Security Watch: http://${host}:${port}`);
     console.log(`RSS 주기: ${process.env.POLL_CRON || "*/15 * * * *"}`);
     runCollection().catch(error => console.error("[RSS] 최초 수집 실패:", error.message));
+    // 처음 한 번: 설치 전 공지(기본 최근 90일)를 게시판 목록에서 가져옴
+    if (getMeta("backfill_done") !== "true") {
+      const days = Math.min(365, Math.max(7, Number(process.env.KISA_BACKFILL_DAYS) || 90));
+      queueBackfill({ days, maxPages: 40 })
+        .then(() => setMeta("backfill_done", "true"))
+        .catch(err => console.warn("[BACKFILL] 지난 공지 가져오기 실패:", err.message));
+    }
     if (!hasArchive()) syncKisaCatalog(15).catch(err => console.warn("[CATALOG] 초기 동기화 실패:", err.message));
   });
   server.on("error", (err) => {

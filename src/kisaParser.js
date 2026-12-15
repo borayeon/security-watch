@@ -45,6 +45,7 @@ function extractContentBlock(html) {
 // KISA 권고 표에서 영향 버전 / 해결 버전 추출
 function extractTables(blockHtml) {
   const rows = [];
+  const seen = new Set();
   const tableRe = /<table\b[\s\S]*?<\/table>/gi;
   for (const [table] of blockHtml.matchAll(tableRe)) {
     const trs = [...table.matchAll(/<tr\b[\s\S]*?<\/tr>/gi)].map(m =>
@@ -65,11 +66,32 @@ function extractTables(blockHtml) {
         affected: iAff >= 0 ? (r[iAff] || "") : "",
         fixed: iFix >= 0 ? (r[iFix] || "") : ""
       };
-      if (item.product || item.fixed || item.affected) rows.push(item);
-      if (rows.length >= 40) return rows;
+      if (!item.product && !item.fixed && !item.affected) continue;
+      const key = [item.product, item.affected, item.fixed].join("|").toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(item);
+      if (rows.length >= 80) return rows;
     }
   }
   return rows;
+}
+
+// 보안공지 게시판 목록 페이지에서 글 번호·제목·게시일 추출
+// pinned: 번호 칸이 '공지'인 상단 고정 글 (모든 페이지에 반복됨)
+export function parseKisaList(html = "") {
+  const out = [];
+  for (const [tr] of String(html).matchAll(/<tr\b[\s\S]*?<\/tr>/gi)) {
+    const ntt = tr.match(/nttId=(\d+)/i);
+    if (!ntt) continue;
+    const cells = [...tr.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(c => stripTags(c[1]));
+    const a = tr.match(/<a\b[^>]*nttId=\d+[^>]*>([\s\S]*?)<\/a>/i);
+    const title = stripTags(a ? a[1] : (cells[1] || ""));
+    const date = (tr.match(/(\d{4})[-.](\d{2})[-.](\d{2})/) || []).slice(1, 4).join("-");
+    if (!title) continue;
+    out.push({ nttId: ntt[1], title, date, pinned: !/^\d+$/.test((cells[0] || "").trim()) });
+  }
+  return out;
 }
 
 export function parseKisaHtml(html) {

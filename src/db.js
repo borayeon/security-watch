@@ -96,6 +96,17 @@ export function hasPost(id) {
   return found;
 }
 
+// KISA 게시글 번호(nttId)로 이미 저장된 공지인지 확인 (RSS·게시판 목록 어느 쪽에서 들어왔든)
+export function hasNttId(nttId) {
+  const n = String(nttId || "").replace(/\D/g, "");
+  if (!n) return false;
+  const stmt = db.prepare("SELECT 1 FROM posts WHERE link LIKE ? OR link LIKE ? LIMIT 1");
+  stmt.bind([`%nttId=${n}`, `%nttId=${n}&%`]);
+  const found = stmt.step();
+  stmt.free();
+  return found;
+}
+
 export function insertPost(post) {
   const matches = post.matches || [];
   const relevance = post.relevance || (matches.length ? "matched" : "unmatched");

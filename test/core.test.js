@@ -52,6 +52,29 @@ test("parseKisaHtml extracts content, CVEs, and version table", () => {
   });
 });
 
+test("지난 공지: 게시판 목록 파싱과 CVE별로 반복되는 버전 표 정리", async () => {
+  const { parseKisaList } = await import("../src/kisaParser.js");
+  const list = parseKisaList(`<table><tbody>
+    <tr><td>공지</td><td class="sbj"><a href="/kr/bbs/view.do?bbsId=B0000133&amp;nttId=73325">최근 침해사고 급증에 따른 기업 보안점검 권고</a></td><td>17,870</td><td></td><td>2026-12-14</td></tr>
+    <tr><td>2679</td><td class="sbj"><a href="/kr/bbs/view.do?searchCnd=&amp;bbsId=B0000133&amp;nttId=72310"> PostgreSQL 제품 보안 업데이트 권고 </a></td><td>18,454</td><td></td><td>2026-11-17</td></tr>
+  </tbody></table>`);
+  assert.deepEqual(list, [
+    { nttId: "73325", title: "최근 침해사고 급증에 따른 기업 보안점검 권고", date: "2026-12-14", pinned: true },
+    { nttId: "72310", title: "PostgreSQL 제품 보안 업데이트 권고", date: "2026-11-17", pinned: false }
+  ]);
+  const rows = ["CVE-2026-6460", "CVE-2026-116317"].flatMap(c => [["18", "18.7"], ["16", "16.16"]].map(([b, f]) =>
+    `<tr><td>${c}</td><td>PostgreSQL</td><td>${b} 이상 ${f} 미만</td><td>${f} 이상</td></tr>`)).join("");
+  const parsed = parseKisaHtml(`<div class="content_html"><table><tr><th>취약점</th><th>제품명</th><th>영향받는 버전</th><th>해결 버전</th></tr>${rows}</table></div>`);
+  assert.deepEqual(parsed.versions.map(v => v.fixed), ["18.7 이상", "16.16 이상"]);
+  const { autoTargetVersion } = await import("../src/versions.js");
+  const post = { id: "pg", extracted_versions: parsed.versions };
+  assert.equal(autoTargetVersion({ name: "PostgreSQL", currentVersion: "16.4" }, [post]).ver, "16.16");
+  // 공지가 여러 건이면 모두 해결되는 버전 (16.5 공지 + 16.16 공지 → 16.16)
+  const older = { id: "pg-old", extracted_versions: [{ product: "PostgreSQL", fixed: "16.5" }] };
+  assert.equal(autoTargetVersion({ name: "PostgreSQL", currentVersion: "16.4" }, [older, post]).ver, "16.16");
+  assert.equal(autoTargetVersion({ name: "PostgreSQL", currentVersion: "16.5" }, [older, post]).ver, "16.16");
+});
+
 test("techMatches respects ASCII word boundaries", () => {
   const tech = { name: "Node.js", aliases: ["node"] };
   assert.equal(techMatches("New Node vulnerability found", tech), true);
@@ -190,7 +213,8 @@ test("versions: 업데이트할 버전 자동 계산 (같은 계열의 가장 �
     ] },
     { id: "b", extracted_versions: [{ product: "postgres", fixed: "16.5" }] }
   ];
-  assert.deepEqual(autoTargetVersion(pg, posts), { ver: "16.5", post: "b" });
+  // a는 16.6, b는 16.5가 필요 → 둘 다 해결하려면 16.6
+  assert.deepEqual(autoTargetVersion(pg, posts), { ver: "16.6", post: "a" });
   assert.deepEqual(autoTargetVersion({ ...pg, currentVersion: "16.6" }, posts).patched, true);
   assert.equal(autoTargetVersion({ ...pg, currentVersion: "" }, posts).ver, "17.2");
   assert.equal(autoTargetVersion(pg, [{ id: "c", extracted_versions: [] }]), null);

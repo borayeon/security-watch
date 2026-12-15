@@ -1406,6 +1406,21 @@ async function loadPosts() {
 }
 let searchTimer;
 $("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadPosts, 250); });
+// 지난 공지 가져오기 (KISA 게시판 목록에서)
+document.addEventListener("click", async (e) => {
+  const item = e.target.closest("[data-backfill]");
+  if (!item) return;
+  item.closest(".menu-pop").hidden = true;
+  const b = $("backfillBtn");
+  const label = b.textContent;
+  b.disabled = true; b.textContent = "가져오는 중...";
+  try {
+    const r = await api("/api/backfill", { method: "POST", body: JSON.stringify({ days: Number(item.dataset.backfill) }) });
+    note(r.inserted ? `지난 공지 ${r.inserted}건을 가져왔습니다. (내 기술 관련 ${r.matched}건)` : "새로 가져올 지난 공지가 없습니다.");
+    await loadSystems(); await Promise.all([loadStats(), loadPosts()]);
+  } catch (err) { alert("지난 공지 가져오기 실패: " + err.message); }
+  finally { b.disabled = false; b.textContent = label; }
+});
 $("relevance").addEventListener("change", loadPosts);
 $("severity").addEventListener("change", loadPosts);
 $("status").addEventListener("change", loadPosts);
@@ -1487,7 +1502,9 @@ async function checkNew() {
     const newIds = getNewIds();
     let added = false;
     if (stored) {
-      const fresh = posts.filter(p => !seen.has(p.id));
+      // 게시일이 7일 넘게 지난 공지(지난 공지 가져오기로 들어온 것)는 '새 공지' 알림에서 제외
+      const recent = (p) => !p.published_at || Date.now() - new Date(p.published_at).getTime() < 7 * 86400000;
+      const fresh = posts.filter(p => !seen.has(p.id) && recent(p));
       fresh.forEach(p => { newIds.add(p.id); added = true; });
       fresh.slice(0, 5).forEach(alertToast);
     }

@@ -1,14 +1,14 @@
 import Parser from "rss-parser";
 import crypto from "node:crypto";
-import { hasPost, insertPost, updateNotified, getMeta, setMeta, listPostsNeedingDetail, updatePostDetail } from "./db.js";
+import { hasPost, hasNttId, insertPost, updateNotified, getMeta, setMeta, listPostsNeedingDetail, updatePostDetail } from "./db.js";
 import { matchTechnologies } from "./matcher.js";
 import { sendAlert } from "./notifier.js";
-import { fetchKisaDetail } from "./kisaParser.js";
+import { fetchKisaDetail, parseKisaList } from "./kisaParser.js";
 
-const parser = new Parser({
-  timeout: 20000,
-  headers: { "User-Agent": "Security-Watch/1.0 (+internal security monitoring)" }
-});
+const UA = "Security-Watch/1.0 (+internal security monitoring)";
+const parser = new Parser({ timeout: 20000, headers: { "User-Agent": UA } });
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const nttOf = (link = "") => (String(link).match(/nttId=(\d+)/i) || [])[1] || "";
 
 function clean(value = "") {
   return String(value).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
@@ -54,7 +54,7 @@ export async function collectKisa({ forceNotifyExisting = false } = {}) {
     const link = String(item.link || "").trim();
     let content = clean(item.contentSnippet || item.content || item.summary || "");
     const id = stableId(item);
-    if (hasPost(id)) continue;
+    if (hasPost(id) || hasNttId(nttOf(link))) continue;
 
     const detail = await safeFetchDetail(link);
     if (detail?.content) content = detail.content;
@@ -89,4 +89,46 @@ export async function collectKisa({ forceNotifyExisting = false } = {}) {
   const enriched = await backfillDetails();
   console.log(`[RSS] 완료: 신규 ${inserted}건 / 상세 보강 ${enriched}건 / 키워드 일치 ${matched}건 / 메일 ${notified}건`);
   return { inserted, enriched, matched, notified, feedTitle: feed.title || "KISA 보안공지" };
+}
+
+// 지난 공지 가져오기: RSS에는 최신 10건만 있어서, 설치 전에 올라온 공지는 게시판 목록에서 직접 가져옴
+// - days: 게시일 기준 최근 며칠까지 / keyword: 제목 검색어 (새 기술 등록 시 해당 기술 공지만)
+// - 지난 공지라 메일 알림은 보내지 않음
+export async function backfillKisa({ days = 90, maxPages = 20, keyword = "" } = {}) {
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const seen = new Set();
+  let inserted = 0, matched = 0, pages = 0;
+  for (let p = 1; p <= maxPages; p++) {
+    const url = `https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020&pageIndex=${p}` +
+      (keyword ? `&searchCnd=1&searchWrd=${encodeURIComponent(keyword)}` : "");
+    const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error(`게시판 목록 조회 실패 (HTTP ${res.status})`);
+    const rows = parseKisaList(await res.text());
+    pages++;
+    const inRange = rows.filter(r => !r.pinned && r.date && r.date >= cutoff);
+    for (const r of rows) {
+      if (seen.has(r.nttId) || !r.date || r.date < cutoff) continue;
+      seen.add(r.nttId);
+      if (hasNttId(r.nttId)) continue;
+      const link = `https://www.boho.or.kr/kr/bbs/view.do?bbsId=B0000133&menuNo=205020&nttId=${r.nttId}`;
+      const detail = await safeFetchDetail(link);
+      const content = detail?.content || "";
+      const matches = matchTechnologies(r.title, content);
+      // RSS guid와 같은 형식으로 id를 만들어 나중에 RSS로 다시 들어와도 중복되지 않게 함
+      const id = stableId({ guid: `https://www.boho.or.kr/kr/bbs/view.do?bbsId=B0000133&menuNo=&nttId=${r.nttId}` });
+      insertPost({
+        id, title: r.title, link, publishedAt: r.date, content, matches,
+        relevance: matches.length ? "matched" : "unmatched",
+        cves: detail?.cves || [], extractedVersions: detail?.versions || [],
+        detailFetchedAt: detail ? new Date().toISOString() : null
+      });
+      inserted++;
+      if (matches.length) matched++;
+      await sleep(300);
+    }
+    // 고정 글을 빼고 기간 안의 글이 없으면 (더 지난 페이지) 중단
+    if (!rows.length || !inRange.length) break;
+  }
+  console.log(`[BACKFILL] ${keyword ? `'${keyword}' ` : ""}최근 ${days}일: 신규 ${inserted}건 / 키워드 일치 ${matched}건 (${pages}페이지)`);
+  return { inserted, matched, pages, days, keyword };
 }
