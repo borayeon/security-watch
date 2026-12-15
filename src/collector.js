@@ -80,20 +80,20 @@ export async function collectKisa({ forceNotifyExisting = false } = {}) {
           const sent = await sendAlert(post);
           if (sent) { updateNotified(id); notified++; }
         } catch (error) {
-          console.error(`[MAIL] 발송 실패: ${error.message}`);
+          console.error(`[ALERT] 발송 실패: ${error.message}`);
         }
       }
     }
   }
   if (firstRun) setMeta("initial_import_done", "true");
   const enriched = await backfillDetails();
-  console.log(`[RSS] 완료: 신규 ${inserted}건 / 상세 보강 ${enriched}건 / 키워드 일치 ${matched}건 / 메일 ${notified}건`);
+  console.log(`[RSS] 완료: 신규 ${inserted}건 / 상세 보강 ${enriched}건 / 키워드 일치 ${matched}건 / 알림 ${notified}건`);
   return { inserted, enriched, matched, notified, feedTitle: feed.title || "KISA 보안공지" };
 }
 
 // 지난 공지 가져오기: RSS에는 최신 10건만 있어서, 설치 전에 올라온 공지는 게시판 목록에서 직접 가져옴
 // - days: 게시일 기준 최근 며칠까지 / keyword: 제목 검색어 (새 기술 등록 시 해당 기술 공지만)
-// - 지난 공지라 메일 알림은 보내지 않음
+// - 지난 공지라 메일·웹훅 알림은 보내지 않음
 export async function backfillKisa({ days = 90, maxPages = 20, keyword = "" } = {}) {
   const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
   const seen = new Set();

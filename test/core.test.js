@@ -374,3 +374,49 @@ test("matcher: Windows·SQL 같은 일반 단어는 제목에서만 매칭", asy
   assert.equal(techMatches(pg, sqlSrv), false);
   assert.equal(techMatches(pg, { name: "PostgreSQL" }), true);
 });
+
+test("sendAlert posts a Discord-style card to WEBHOOK_URL and reports failures", async () => {
+  const http = await import("node:http");
+  const { sendAlert } = await import("../src/notifier.js");
+  await initDb();
+  const received = [];
+  let status = 204;
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => { received.push(JSON.parse(body)); res.writeHead(status).end(); });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const saved = { WEBHOOK_URL: process.env.WEBHOOK_URL, SMTP_HOST: process.env.SMTP_HOST };
+  process.env.WEBHOOK_URL = `http://127.0.0.1:${server.address().port}/hook`;
+  delete process.env.SMTP_HOST;
+  const post = {
+    title: "Apache Tomcat 보안 업데이트 권고",
+    link: "https://www.boho.or.kr/kr/bbs/view.do?bbsId=B0000133&menuNo=205020&nttId=1",
+    publishedAt: "2026-12-15T01:00:00.000Z",
+    content: "원격 코드 실행 취약점 CVSS 9.8",
+    cves: ["CVE-2026-0001"],
+    matches: [{ name: "Apache Tomcat", version: "9.0.80" }]
+  };
+  try {
+    assert.equal(await sendAlert(post), true);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].username, "Security Watch");
+    const card = received[0].embeds[0];
+    assert.match(card.title, /Apache Tomcat 보안 업데이트 권고/);
+    assert.equal(card.url, post.link);
+    assert.ok(card.fields.some(f => f.name === "관련 기술" && f.value.includes("Apache Tomcat (등록 버전: 9.0.80)")));
+    assert.ok(card.fields.some(f => f.name === "CVE" && f.value === "CVE-2026-0001"));
+
+    status = 500;
+    await assert.rejects(sendAlert(post), /WEBHOOK HTTP 500/);
+
+    delete process.env.WEBHOOK_URL;
+    assert.equal(await sendAlert(post), false);
+  } finally {
+    server.close();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
