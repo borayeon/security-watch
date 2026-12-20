@@ -28,7 +28,10 @@
     </div>
 
     <div class="side-foot">
-      <button id="help" class="ghost light" data-tip="사용 방법 안내를 다시 봅니다.">? 사용 안내</button>
+      <div class="side-btns">
+        <button id="help" class="ghost light" data-tip="사용 방법 안내를 다시 봅니다.">? 사용 안내</button>
+        <button id="openChangelog" class="ghost light" data-tip="언제 무엇이 바뀌었는지 패치노트를 봅니다.">패치노트<span id="clDot" class="cl-dot" hidden>NEW</span></button>
+      </div>
       <footer>KISA 보호나라 RSS · 15분 주기<br>제작자 : borayeon · <a href="https://github.com/borayeon/security-watch" target="_blank" rel="noopener">GitHub</a></footer>
     </div>
   </aside>
@@ -241,6 +244,13 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <button type="button" id="verCancel" class="ghost">취소</button>
       <button type="button" id="verApply" class="done" disabled>버전 적용</button>
     </div>
+  </dialog>
+  <dialog id="clModal" class="modal wide">
+    <div class="modal-head">
+      <h3>패치노트</h3>
+      <button type="button" id="clClose" class="ghost small">닫기 ×</button>
+    </div>
+    <div id="clBody" class="changelog"></div>
   </dialog>
   <div id="suggestBox" class="suggest" hidden></div>
   <div id="toasts"></div>

@@ -198,12 +198,22 @@ if (isSea()) {
     ["/version-guide.js", { key: "public/version-guide.js", type: "application/javascript; charset=utf-8" }],
     ["/style.css", { key: "public/style.css", type: "text/css; charset=utf-8" }]
   ]);
-  app.get(["/", "/index.html", "/app.js", "/style.css"], (req, res, next) => {
+  app.get([...seaAssets.keys()], (req, res, next) => {
     const entry = seaAssets.get(req.path);
     if (!entry) return next();
     res.type(entry.type).send(Buffer.from(sea.getRawAsset(entry.key)));
   });
 }
+
+// 패치노트 (앱 안의 '패치노트' 창에서 표시)
+app.get("/api/changelog", (_req, res) => {
+  try {
+    const text = isSea()
+      ? Buffer.from(sea.getRawAsset("CHANGELOG.md")).toString("utf8")
+      : fs.readFileSync(path.join(codeRoot, "CHANGELOG.md"), "utf8");
+    res.type("text/markdown; charset=utf-8").send(text);
+  } catch { res.status(404).json({ error: "패치노트를 찾을 수 없습니다." }); }
+});
 
 let collecting = false;
 let lastError = null; // { at, message }

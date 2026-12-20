@@ -1898,6 +1898,57 @@ window.addEventListener("resize", hideTip);
 const GUIDE = "sw-guide-hidden";
 if (localStorage.getItem(GUIDE) === "1") $("guide").hidden = true;
 $("guideClose").addEventListener("click", () => { $("guide").hidden = true; localStorage.setItem(GUIDE, "1"); });
+/* ───────── 패치노트 ───────── */
+// CHANGELOG.md를 간단히 그려서 보여 줌 (## 날짜, ### 분류, - 목록(들여쓰기 2칸 = 하위), `코드`, **굵게**, > 참고)
+const CL_SEEN = "sw.changelogSeen";
+function mdInline(t) {
+  return esc(t)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1");
+}
+function renderChangelog(md) {
+  const out = [];
+  let depth = 0;
+  const closeLists = (to) => { while (depth > to) { out.push("</ul>"); depth--; } };
+  for (const raw of md.split(/\r?\n/)) {
+    const li = raw.match(/^(\s*)- (.*)$/);
+    if (li) {
+      const d = Math.floor(li[1].length / 2) + 1;
+      while (depth < d) { out.push("<ul>"); depth++; }
+      closeLists(d);
+      out.push(`<li>${mdInline(li[2])}</li>`);
+      continue;
+    }
+    closeLists(0);
+    if (/^# /.test(raw)) continue;
+    if (/^## /.test(raw)) out.push(`<h4 class="cl-date">${mdInline(raw.slice(3))}</h4>`);
+    else if (/^### /.test(raw)) out.push(`<h5>${mdInline(raw.slice(4))}</h5>`);
+    else if (/^> /.test(raw)) out.push(`<p class="cl-note">${mdInline(raw.slice(2))}</p>`);
+    else if (/^---\s*$/.test(raw)) out.push("<hr>");
+    else if (raw.trim()) out.push(`<p class="muted">${mdInline(raw)}</p>`);
+  }
+  closeLists(0);
+  return out.join("");
+}
+const latestChangelogDate = (md) => (md.match(/^## (.+)$/m) || [])[1]?.trim() || "";
+async function openChangelog() {
+  try {
+    const md = await fetch("/api/changelog").then(r => { if (!r.ok) throw new Error(); return r.text(); });
+    $("clBody").innerHTML = renderChangelog(md);
+    localStorage.setItem(CL_SEEN, latestChangelogDate(md));
+    $("clDot").hidden = true;
+  } catch { $("clBody").innerHTML = `<div class="empty">패치노트를 불러오지 못했습니다.</div>`; }
+  $("clModal").showModal();
+}
+// 새 패치노트가 있으면 사이드바 버튼에 NEW 표시
+fetch("/api/changelog").then(r => r.ok ? r.text() : "").then(md => {
+  const latest = latestChangelogDate(md);
+  if (latest && localStorage.getItem(CL_SEEN) !== latest) $("clDot").hidden = false;
+}).catch(() => {});
+$("openChangelog").addEventListener("click", openChangelog);
+$("clClose").addEventListener("click", () => $("clModal").close());
+
 $("help").addEventListener("click", () => { $("guide").hidden = false; localStorage.removeItem(GUIDE); showTab("issues"); window.scrollTo({ top: 0, behavior: "smooth" }); });
 
 /* ───────── 시작 ───────── */

@@ -1104,3 +1104,17 @@ mark.kw { background: #dbeafe; color: #1e40af; font-weight: 600; border-radius: 
 .sys-chip.upd b { color: var(--warn); }
 .sys-chip.warn { background: #fef2f2; border-color: #fecaca; }
 .sys-chip.chk { background: #fffbeb; border-color: #fde68a; }
+
+/* 패치노트 */
+.side-btns { display: flex; gap: 6px; }
+.side-btns > button { flex: 1; position: relative; }
+.cl-dot { margin-left: 5px; font-size: 9.5px; font-weight: 700; background: var(--danger); color: #fff; border-radius: 999px; padding: 1px 5px; vertical-align: 1px; }
+.changelog { max-height: 70vh; overflow: auto; font-size: 13px; line-height: 1.6; padding-right: 4px; }
+.changelog .cl-date { font-size: 15px; margin: 14px 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.changelog .cl-date:first-child { margin-top: 0; }
+.changelog h5 { font-size: 13px; margin: 10px 0 2px; color: var(--ink-2); }
+.changelog ul { margin: 2px 0; padding-left: 18px; }
+.changelog ul ul { color: var(--ink-2); font-size: 12.5px; }
+.changelog code { font-family: Consolas, monospace; font-size: 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.changelog hr { border: 0; border-top: 1px dashed var(--line); margin: 12px 0; }
+.changelog .cl-note { background: var(--blue-soft); border-radius: 6px; padding: 6px 10px; margin: 8px 0; }
