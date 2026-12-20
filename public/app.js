@@ -107,56 +107,172 @@ function agentBadge(sid) {
     ? `<span class="badge agent-stale" data-tip="마지막 자동 보고: ${esc(fmtDateTime(a.lastReportAt))}. 서버의 예약 작업이 멈췄거나 이 PC에 접속하지 못하고 있습니다.">자동 보고 끊김 · ${when}</span>`
     : `<span class="badge agent-ok" data-tip="마지막 자동 보고: ${esc(fmtDateTime(a.lastReportAt))}">자동 보고 · ${when}</span>`;
 }
-let agentSid = "", agentKind = localStorage.getItem("sw.agentKind") || "ps", agentInfo = null;
+let agentSid = "", agentKind = localStorage.getItem("sw.agentKind") || "ps", agentInfo = null, agentToken = "";
 async function openAgent(si) {
   const s = edit[si];
   if (!s || !(data || []).some(x => x.id === s.id)) return alert("시스템이 아직 저장되지 않았습니다. 잠시 후 다시 눌러 주세요.");
+  if (agentSid !== s.id) agentToken = ""; // 토큰 원문은 발급 직후 이 창에서만 보임
   agentSid = s.id;
   $("agentSysName").textContent = s.name;
-  $("agentUrl").value = localStorage.getItem("sw.agentUrl") || location.origin;
-  await loadAgentInfo(true);
+  await loadAgentInfo();
+  const saved = localStorage.getItem("sw.agentUrl");
+  $("agentUrl").value = saved || `http://${location.hostname}:${agentInfo.receiver.port}`;
+  renderAgent();
   $("agentModal").showModal();
 }
-async function loadAgentInfo(issueIfNone = false) {
-  agentInfo = await api(`/api/agents/${enc(agentSid)}`);
-  if (!agentInfo.token && issueIfNone) agentInfo.token = (await api(`/api/agents/${enc(agentSid)}/token`, { method: "POST", body: "{}" })).token;
-  renderAgent();
+async function loadAgentInfo() { agentInfo = await api(`/api/agents/${enc(agentSid)}`); renderAgent(); }
+function heldHtml(sid, held) {
+  if (!held?.length) return "";
+  return `<div class="held-box"><b>확인이 필요한 버전 변경 ${held.length}건</b> <span class="muted">(자동으로 반영하지 않고 보류했습니다)</span>
+    ${held.map(h => `<div class="held-row"><span><b>${esc(h.name)}</b> <span class="vflow">${esc(h.from || "-")} <i>→</i> <b>${esc(h.to)}</b></span> <span class="muted">${esc(h.reason)}</span></span>
+      <span><button class="done small" data-held="${esc(sid)}|${esc(h.techId)}|1">적용</button> <button class="ghost small" data-held="${esc(sid)}|${esc(h.techId)}|0">무시</button></span></div>`).join("")}</div>`;
 }
 function renderAgent() {
   const s = (data || []).find(x => x.id === agentSid);
-  if (!s || !agentInfo) return;
+  if (!s || !agentInfo || !$("agentModal")) return;
+  const rx = agentInfo.receiver || {};
   document.querySelectorAll("[data-agent-kind]").forEach(b => b.classList.toggle("on", b.dataset.agentKind === agentKind));
-  const base = $("agentUrl").value.trim().replace(/\/+$/, "");
-  $("agentScript").value = window.buildAgentInstaller(s.name, s.techs, agentKind, `${base}/api/agent/report`, agentInfo.token);
-  const localOnly = ["127.0.0.1", "localhost", "::1"].includes(String(agentInfo.listenHost));
-  let urlHost = ""; try { urlHost = new URL(base).hostname; } catch {}
   const warn = [];
-  if (localOnly) warn.push(`지금 Security Watch는 이 PC 안에서만 접속을 받습니다. 다른 서버에서 보고를 받으려면 <code>.env</code>에 <code>HOST=0.0.0.0</code>을 넣고 다시 실행해 주세요. (방화벽에서 ${esc(agentInfo.port)} 포트 허용 필요)`);
-  if (["127.0.0.1", "localhost"].includes(urlHost)) warn.push("주소가 이 PC 자신(127.0.0.1)입니다. 다른 서버에 설치할 때는 이 PC의 IP 주소로 바꿔 주세요. (이 PC에 설치하는 경우는 그대로 두면 됩니다)");
+  if (!rx.enabled) warn.push(`다른 서버의 보고 받기가 꺼져 있습니다. 켜려면 <code>.env</code>에 <code>EDITION=3</code>과 <code>AGENT_RECEIVER=on</code>을 넣고 다시 실행하세요.`);
+  else {
+    warn.push(`보고는 대시보드와 다른 <b>${esc(rx.port)}번 포트</b>로만 받습니다. 대시보드는 계속 이 PC 안에서만 열립니다. 방화벽에서 ${esc(rx.port)}번 포트를 보고할 서버에만 열어 주세요.`);
+    warn.push(rx.allowIps?.length ? `허용 IP: ${esc(rx.allowIps.join(", "))}` : `허용 IP 목록이 비어 있습니다. <code>.env</code>의 <code>AGENT_ALLOW_IPS</code>에 보고할 서버 IP(예: 192.168.0.0/24)를 넣는 것을 권장합니다.`);
+    warn.push("보고는 HTTP 평문입니다. 사내망 안에서만 쓰세요.");
+  }
   $("agentHostWarn").hidden = !warn.length;
   $("agentHostWarn").innerHTML = warn.map(w => `<div>⚠ ${w}</div>`).join("");
+  const base = $("agentUrl").value.trim().replace(/\/+$/, "");
+  $("agentScript").value = agentToken
+    ? window.buildAgentInstaller(s.name, s.techs, agentKind, `${base}/api/agent/report`, agentToken)
+    : agentInfo.enabled
+      ? "# 보안을 위해 토큰 원문은 저장하지 않습니다.\n# 설치 스크립트가 다시 필요하면 아래 '새 설치 스크립트 만들기'를 누르세요. (이전 스크립트는 더 이상 보고할 수 없게 됩니다)"
+      : "# 아래 '설치 스크립트 만들기'를 누르면 이 시스템 전용 토큰이 담긴 설치 스크립트가 만들어집니다.";
+  $("agentCopy").disabled = !agentToken;
+  $("agentReissue").textContent = agentInfo.enabled ? "새 설치 스크립트 만들기" : "설치 스크립트 만들기";
+  $("agentReissue").disabled = !rx.enabled;
+  $("agentRevoke").hidden = !agentInfo.enabled;
   const r = agentInfo.lastReport;
-  $("agentStatus").innerHTML = !agentInfo.lastReportAt
-    ? `<p class="muted">아직 보고가 없습니다. 위 스크립트를 이 서버에서 한 번 실행하면 바로 첫 보고가 들어옵니다.</p>`
-    : `<p><b>마지막 보고</b> ${esc(fmtDateTime(agentInfo.lastReportAt))}${r?.from ? ` <span class="muted">(${esc(r.from)})</span>` : ""} · 기술 ${r?.techs ?? 0}개 확인</p>
+  $("agentStatus").innerHTML = (agentInfo.pinnedIp ? `<p class="muted">보고 서버 고정: <b>${esc(agentInfo.pinnedIp)}</b> (다른 IP에서 같은 토큰으로 오면 거부)</p>` : "")
+    + (agentInfo.rejected ? `<p class="warn-text">⚠ ${esc(fmtDateTime(agentInfo.rejected.at))} ${esc(agentInfo.rejected.ip)}: ${esc(agentInfo.rejected.reason)} → 거부함</p>` : "")
+    + heldHtml(agentSid, agentInfo.held)
+    + (!agentInfo.lastReportAt
+      ? (agentInfo.enabled ? `<p class="muted">아직 보고가 없습니다. 설치 스크립트를 이 서버에서 실행하면 바로 첫 보고가 들어옵니다.</p>` : "")
+      : `<p><b>마지막 보고</b> ${esc(fmtDateTime(agentInfo.lastReportAt))}${r?.from ? ` <span class="muted">(${esc(r.from)})</span>` : ""} · 기술 ${r?.techs ?? 0}개 확인</p>
        ${r?.applied?.length ? `<p>바뀐 버전: ${r.applied.map(a => `<span class="vflow">${esc(a.name)} ${esc(a.from || "-")} <i>→</i> <b>${esc(a.to)}</b></span>`).join(" ")}</p>` : `<p class="muted">바뀐 버전 없음</p>`}
        ${r?.failed?.length ? `<p class="muted">버전을 찾지 못함(명령 실패): ${esc(r.failed.map(f => f.name).join(", "))}</p>` : ""}
-       ${r?.missing?.length ? `<p class="muted">자동 점검 명령이 없는 기술(직접 입력): ${esc(r.missing.join(", "))}</p>` : ""}`;
+       ${r?.missing?.length ? `<p class="muted">자동 점검 명령이 없는 기술(직접 입력): ${esc(r.missing.join(", "))}</p>` : ""}`);
+}
+async function resolveHeld(sid, techId, apply) {
+  const r = await api(`/api/agents/${enc(sid)}/held`, { method: "POST", body: JSON.stringify({ techIds: [techId], apply }) });
+  applyServerSystems(r.systems, { forceRender: true });
+  if ($("agentModal").open) await loadAgentInfo();
+  note(apply ? "보류된 버전을 적용했습니다." : "보류된 변경을 무시했습니다.");
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-agent]");
   if (b) { openAgent(Number(b.dataset.agent)).catch(err => alert("자동 보고 설정을 열지 못했습니다: " + err.message)); return; }
   const k = e.target.closest("[data-agent-kind]");
-  if (k) { agentKind = k.dataset.agentKind; localStorage.setItem("sw.agentKind", agentKind); renderAgent(); }
+  if (k) { agentKind = k.dataset.agentKind; localStorage.setItem("sw.agentKind", agentKind); renderAgent(); return; }
+  const h = e.target.closest("[data-held]");
+  if (h) { const [sid, tid, ap] = h.dataset.held.split("|"); resolveHeld(sid, tid, ap === "1").catch(err => alert(err.message)); }
 });
 $("agentUrl").addEventListener("input", () => { localStorage.setItem("sw.agentUrl", $("agentUrl").value.trim()); renderAgent(); });
 $("agentCopy").addEventListener("click", () => copy($("agentScript").value, "설치 스크립트를 복사했습니다. 이 서버에서 관리자 권한으로 실행해 주세요."));
-$("agentClose").addEventListener("click", () => $("agentModal").close());
+$("agentClose").addEventListener("click", () => { agentToken = ""; $("agentModal").close(); });
 $("agentRefresh").addEventListener("click", () => loadAgentInfo().then(() => loadSystems()).catch(err => alert(err.message)));
 $("agentReissue").addEventListener("click", async () => {
-  if (!confirm("토큰을 재발급하면 이미 설치한 스크립트는 더 이상 보고할 수 없습니다. 계속할까요?")) return;
-  agentInfo.token = (await api(`/api/agents/${enc(agentSid)}/token`, { method: "POST", body: "{}" })).token;
-  renderAgent(); note("새 토큰을 발급했습니다. 설치 스크립트를 다시 실행해 주세요.");
+  if (agentInfo.enabled && !confirm("새 토큰을 발급하면 이미 설치한 스크립트는 더 이상 보고할 수 없고, 고정된 IP도 해제됩니다. 계속할까요?")) return;
+  try {
+    agentToken = (await api(`/api/agents/${enc(agentSid)}/token`, { method: "POST", body: "{}" })).token;
+    await loadAgentInfo(); loadSystems();
+    note("설치 스크립트를 만들었습니다. 이 창을 닫으면 토큰은 다시 볼 수 없습니다.");
+  } catch (err) { alert(err.message); }
+});
+$("agentRevoke").addEventListener("click", async () => {
+  if (!confirm("이 시스템의 자동 보고를 해제할까요? 설치된 스크립트의 보고는 모두 거부됩니다.")) return;
+  const r = await api(`/api/agents/${enc(agentSid)}`, { method: "DELETE" });
+  agentToken = ""; applyServerSystems(r.systems, { forceRender: true }); await loadAgentInfo();
+  note("자동 보고를 해제했습니다.");
+});
+
+/* ───────── 단계(에디션) · 이 PC 자체 점검 · 메일 설정 ───────── */
+let appInfo = { edition: 1, features: {} };
+function applyEdition(h) {
+  const prev = JSON.stringify(appInfo);
+  appInfo = { edition: h.edition || 1, editionName: h.editionName || "단독", features: h.features || {} };
+  const el = $("editionPill");
+  if (el) {
+    el.textContent = `${appInfo.edition}단계 · ${appInfo.editionName}`;
+    el.dataset.tip = { 1: "1단계(단독): KISA 공지 알림 + 시스템 직접 입력 + 메일 수신", 2: "2단계(사이트별): 1단계 + 이 PC가 자기 버전을 매일 직접 점검 (네트워크 수신 없음)",
+      3: `3단계(중앙 수집): 2단계 + 다른 서버의 버전 보고 받기 (${appInfo.features.receiver ? "켜짐" : "꺼짐: AGENT_RECEIVER=on 필요"})` }[appInfo.edition];
+  }
+  if (prev !== JSON.stringify(appInfo) && typeof renderSystems === "function" && edit) renderSystems();
+}
+function localBadge(s) {
+  if (!appInfo.features.localCheck || !s.local) return "";
+  const a = s.agent; const at = a?.lastReport?.source === "local" ? a.lastReportAt : "";
+  return `<span class="badge agent-ok" data-tip="이 PC에서 매일 09:05에 버전을 직접 점검합니다.${at ? ` 마지막 점검: ${esc(fmtDateTime(at))}` : ""}">이 PC · 매일 자동 점검</span>`;
+}
+function systemToolButtons(s, si) {
+  const out = [];
+  if (appInfo.features.localCheck) {
+    const isLocal = (data || []).find(x => x.id === s.id)?.local;
+    out.push(isLocal
+      ? `<button class="secondary" data-localrun="1" data-tip="이 PC에서 지금 버전을 점검해 바로 반영합니다.">지금 점검</button><button class="ghost bordered" data-localset="" data-tip="이 PC 자동 점검을 끕니다.">이 PC 지정 해제</button>`
+      : `<button class="secondary" data-localset="${esc(s.id)}" data-tip="Security Watch가 설치된 이 PC의 시스템으로 지정하면, 매일 이 PC에서 직접 버전을 점검합니다. (네트워크로 아무것도 받지 않음)">이 PC로 지정</button>`);
+  }
+  if (appInfo.features.receiverRequested) out.push(`<button class="secondary" data-agent="${si}" data-tip="다른 서버에 보고 스크립트를 설치해 매일 버전을 받습니다. (3단계)">다른 서버 보고 받기</button>`);
+  return out.join("");
+}
+document.addEventListener("click", async (e) => {
+  const set = e.target.closest("[data-localset]");
+  if (set) {
+    try { const r = await api("/api/local-check", { method: "PUT", body: JSON.stringify({ systemId: set.dataset.localset }) }); applyServerSystems(r.systems, { forceRender: true });
+      note(set.dataset.localset ? "이 PC로 지정했습니다. 지금 한 번 점검합니다." : "이 PC 자동 점검을 껐습니다.");
+      if (set.dataset.localset) runLocal(); } catch (err) { alert(err.message); }
+    return;
+  }
+  if (e.target.closest("[data-localrun]")) runLocal();
+});
+async function runLocal() {
+  note("이 PC의 버전을 점검하는 중입니다…");
+  try {
+    const r = await api("/api/local-check/run", { method: "POST", body: "{}" });
+    applyServerSystems(r.systems, { forceRender: true });
+    note(`점검 완료: 바뀐 버전 ${r.applied.length}건${r.held.length ? `, 확인 필요 ${r.held.length}건` : ""}${r.failed.length ? `, 확인 실패 ${r.failed.length}건(${r.failed.join(", ")})` : ""}`);
+  } catch (err) { alert("점검 실패: " + err.message); }
+}
+async function openMail() {
+  const m = await api("/api/settings/mail");
+  for (const k of ["host", "port", "user", "from", "to"]) $("mail_" + k).value = m[k] || "";
+  $("mail_secure").checked = !!m.secure;
+  $("mail_pass").value = ""; $("mail_pass").placeholder = m.hasPass ? "(저장됨 · 바꿀 때만 입력)" : "앱 비밀번호";
+  $("mailState").textContent = m.configured ? (m.source === "env" ? "현재 .env 설정으로 발송 중입니다. 여기서 저장하면 화면 설정이 우선합니다." : "설정됨") : "아직 설정되지 않았습니다.";
+  $("mailModal").showModal();
+}
+const MAIL_PRESETS = { gmail: ["smtp.gmail.com", 465, true], naver: ["smtp.naver.com", 465, true], outlook: ["smtp.office365.com", 587, false] };
+document.addEventListener("click", (e) => {
+  const p = e.target.closest("[data-mailpreset]"); if (!p) return;
+  const [h, port, sec] = MAIL_PRESETS[p.dataset.mailpreset];
+  $("mail_host").value = h; $("mail_port").value = port; $("mail_secure").checked = sec;
+});
+function mailForm() {
+  return { host: $("mail_host").value, port: $("mail_port").value, secure: $("mail_secure").checked, user: $("mail_user").value,
+    pass: $("mail_pass").value, from: $("mail_from").value || $("mail_user").value, to: $("mail_to").value };
+}
+$("openMail").addEventListener("click", () => openMail().catch(err => alert(err.message)));
+$("mailClose").addEventListener("click", () => $("mailModal").close());
+$("mailSave").addEventListener("click", async () => {
+  try { await api("/api/settings/mail", { method: "PUT", body: JSON.stringify(mailForm()) }); $("mailModal").close(); note("메일 설정을 저장했습니다."); }
+  catch (err) { alert(err.message); }
+});
+$("mailTest").addEventListener("click", async () => {
+  try {
+    await api("/api/settings/mail", { method: "PUT", body: JSON.stringify(mailForm()) });
+    $("mailState").textContent = "테스트 메일을 보내는 중…";
+    await api("/api/settings/mail/test", { method: "POST", body: "{}" });
+    $("mailState").textContent = "✓ 테스트 메일을 보냈습니다. 받은편지함(또는 스팸함)을 확인하세요.";
+  } catch (err) { $("mailState").textContent = "✗ 실패: " + err.message; }
 });
 
 /* ───────── 버전 대장 ───────── */
@@ -550,7 +666,12 @@ function todayTasks() {
   const tasks = [];
   for (const s of data || []) {
     const ag = s.agent;
-    if (ag?.enabled && ag.lastReportAt && agentAge(ag.lastReportAt) > AGENT_STALE_H) {
+    for (const h of ag?.held || []) {
+      tasks.push({ pri: 1, sev: 9, due: "", s, t: { name: h.name }, kind: "held",
+        what: `<span class="vflow">${esc(h.from || "-")} <i>→</i> <b>${esc(h.to)}</b></span> 자동 점검 결과 확인 필요 (${esc(h.reason)})`,
+        btn: `<button class="done small" data-held="${esc(s.id)}|${esc(h.techId)}|1">적용</button> <button class="ghost small" data-held="${esc(s.id)}|${esc(h.techId)}|0">무시</button>` });
+    }
+    if (appInfo.features.receiverRequested && ag?.enabled && ag.lastReportAt && agentAge(ag.lastReportAt) > AGENT_STALE_H) {
       tasks.push({ pri: 2, sev: 9, due: "", s, t: null, what: `자동 보고 끊김 · 마지막 ${esc(fmtDateTime(ag.lastReportAt))}`, kind: "agent",
         btn: `<button class="secondary small" data-open="${esc(s.id)}">설정 확인</button>` });
     }
@@ -587,7 +708,7 @@ function renderToday() {
   const tasks = todayTasks();
   const n = (f) => tasks.filter(f).length;
   const over = n(x => x.pri === 0), soon = n(x => x.pri === 1), upd = n(x => x.kind === "update"),
-    chk = n(x => x.kind === "check"), nover = n(x => x.kind === "nover"), agent = n(x => x.kind === "agent");
+    chk = n(x => x.kind === "check"), nover = n(x => x.kind === "nover"), agent = n(x => x.kind === "agent"), held = n(x => x.kind === "held");
   const d = new Date();
   const head = `<div class="today-head"><h3>오늘 할 일 <span class="muted">${d.getMonth() + 1}월 ${d.getDate()}일</span></h3>
     <div class="today-chips">
@@ -597,6 +718,7 @@ function renderToday() {
       ${chk ? `<span class="tchip">공지 확인 ${chk}</span>` : ""}
       ${nover ? `<span class="tchip">버전 입력 ${nover}</span>` : ""}
       ${agent ? `<span class="tchip t-over">자동 보고 끊김 ${agent}</span>` : ""}
+      ${held ? `<span class="tchip t-soon">버전 변경 확인 ${held}</span>` : ""}
     </div></div>`;
   if (!tasks.length) { el.innerHTML = head + `<p class="today-done">✓ 오늘 할 일이 없습니다. 모든 시스템이 KISA 공지 기준으로 최신 상태입니다.</p>`; return; }
   const LIMIT = 6;
@@ -901,7 +1023,7 @@ function renderSystems() {
         <span class="arrow">▸</span><strong>${esc(s.name || "(이름 없음)")}</strong>
         <span class="muted">기술 ${s.techs.length}개</span>
         ${cnt ? `<span class="badge warn">이슈 ${cnt}</span>` : `<span class="badge good">정상</span>`}
-        ${agentBadge(s.id)}
+        ${appInfo.features.receiverRequested ? agentBadge(s.id) : ""}${localBadge((data || []).find(x => x.id === s.id) || {})}
         ${isOpen ? "" : `<span class="sys-chips">${s.techs.filter(t => String(t.name || "").trim()).map(t => {
           const tg = effTarget(t);
           const fmt = verWarn(t) && !verWarn(t).startsWith("끝자리");
@@ -915,7 +1037,7 @@ function renderSystems() {
           <label>시스템 이름</label>
           <input data-s="${si}" data-f="name" value="${esc(s.name)}" placeholder="예: 클라우드 운영 서버" data-tip="시스템(서버/클라우드/장비) 이름">
           <span class="spacer"></span>
-          <button class="secondary" data-agent="${si}" data-tip="서버에 보고 스크립트를 설치해 매일 버전을 자동으로 받습니다.">매일 자동 보고</button>
+          ${systemToolButtons(s, si)}
           <button class="secondary" data-vercollect="${si}" data-tip="이 시스템에서 스크립트를 한 번 실행해 모든 기술의 현재 버전을 한꺼번에 채웁니다.">버전 자동 수집</button>
           <button class="ghost danger" data-delsys="${si}" data-tip="이 시스템과 하위 기술을 모두 삭제합니다. (저장 시 반영)">시스템 삭제</button>
         </div>
@@ -2268,6 +2390,7 @@ function scheduleFastPoll() {
 async function health() {
   try {
     const h = await api("/api/health");
+    applyEdition(h);
     $("health").textContent = h.collecting ? "수집 중" : (h.enriching ? "● CVSS 조회 중" : "● 수집 서비스 정상");
     $("health").classList.add("ok");
     renderLastCollect(h);

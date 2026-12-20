@@ -32,8 +32,10 @@
     <div class="side-foot">
       <div class="side-btns">
         <button id="help" class="ghost light" data-tip="사용 방법 안내를 다시 봅니다.">? 사용 안내</button>
+        <button id="openMail" class="ghost light" data-tip="관련 공지와 조치 기한 알림을 받을 메일을 설정합니다.">메일 설정</button>
         <button id="openChangelog" class="ghost light" data-tip="언제 무엇이 바뀌었는지 패치노트를 봅니다.">패치노트<span id="clDot" class="cl-dot" hidden>NEW</span></button>
       </div>
+      <span id="editionPill" class="edition-pill">1단계 · 단독</span>
       <footer>KISA 보호나라 RSS · <span id="pollFoot">5분 주기</span><br>제작자 : borayeon · <a href="https://github.com/borayeon/security-watch" target="_blank" rel="noopener">GitHub</a></footer>
     </div>
   </aside>
@@ -271,11 +273,11 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
   </dialog>
   <dialog id="agentModal" class="modal wide">
     <div class="modal-head">
-      <h3>매일 자동 보고 · <span id="agentSysName"></span></h3>
+      <h3>다른 서버 보고 받기 · <span id="agentSysName"></span></h3>
       <button type="button" id="agentClose" class="ghost small">닫기 ×</button>
     </div>
     <p class="muted">이 서버에 작은 보고 스크립트를 한 번 설치하면, 매일 09:00에 현재 버전을 Security Watch로 보내 버전 대장이 늘 최신으로 유지됩니다. 바뀐 버전은 이력에 <b>자동 보고</b>로 남습니다.</p>
-    <label class="cfg-lbl" for="agentUrl">이 서버에서 접속할 Security Watch 주소</label>
+    <label class="cfg-lbl" for="agentUrl">보고할 서버에서 접속할 이 PC의 주소 (보고 전용 포트)</label>
     <input id="agentUrl" spellcheck="false" placeholder="http://192.168.0.10:3080">
     <div id="agentHostWarn" class="agent-warn" hidden></div>
     <div class="ver-tabs" role="tablist">
@@ -287,9 +289,32 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
     <textarea id="agentScript" rows="9" readonly spellcheck="false"></textarea>
     <div id="agentStatus" class="agent-status"></div>
     <div class="modal-btns">
-      <button type="button" id="agentReissue" class="ghost" data-tip="새 토큰을 발급합니다. 이미 설치한 스크립트는 보고가 거부되므로 다시 설치해야 합니다.">토큰 재발급</button>
+      <button type="button" id="agentReissue" class="secondary" data-tip="이 시스템 전용 토큰을 새로 발급해 설치 스크립트를 만듭니다. 이전 스크립트는 더 이상 보고할 수 없습니다.">설치 스크립트 만들기</button>
+      <button type="button" id="agentRevoke" class="ghost danger" hidden>자동 보고 해제</button>
       <span class="spacer"></span>
-      <button type="button" id="agentRefresh" class="secondary">보고 상태 새로고침</button>
+      <button type="button" id="agentRefresh" class="ghost bordered">보고 상태 새로고침</button>
+    </div>
+  </dialog>
+  <dialog id="mailModal" class="modal">
+    <div class="modal-head">
+      <h3>메일 설정</h3>
+      <button type="button" id="mailClose" class="ghost small">닫기 ×</button>
+    </div>
+    <p class="muted">관련 KISA 공지와 조치 기한 요약을 메일로 받습니다. 메일 계정의 보내기(SMTP) 서버를 씁니다. Gmail·네이버는 일반 비밀번호 대신 <b>앱 비밀번호</b>를 만들어 넣어야 합니다.</p>
+    <div class="mail-presets">빠른 입력: <button type="button" class="ghost small bordered" data-mailpreset="gmail">Gmail</button> <button type="button" class="ghost small bordered" data-mailpreset="naver">네이버</button> <button type="button" class="ghost small bordered" data-mailpreset="outlook">Outlook</button></div>
+    <div class="mail-grid">
+      <label>SMTP 서버<input id="mail_host" placeholder="smtp.gmail.com"></label>
+      <label>포트<input id="mail_port" placeholder="465"></label>
+      <label class="chk"><input type="checkbox" id="mail_secure"> SSL(465)</label>
+      <label>계정(아이디)<input id="mail_user" placeholder="me@gmail.com" autocomplete="off"></label>
+      <label>비밀번호<input id="mail_pass" type="password" autocomplete="new-password"></label>
+      <label>보내는 사람<input id="mail_from" placeholder="비우면 계정과 같음"></label>
+      <label>받는 사람 (쉼표로 여러 명)<input id="mail_to" placeholder="security@company.com"></label>
+    </div>
+    <p id="mailState" class="muted"></p>
+    <div class="modal-btns">
+      <button type="button" id="mailTest" class="ghost bordered">저장 후 테스트 메일</button>
+      <button type="button" id="mailSave" class="done">저장</button>
     </div>
   </dialog>
   <dialog id="clModal" class="modal wide">

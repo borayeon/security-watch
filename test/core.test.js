@@ -485,3 +485,34 @@ test("agents: 자동 보고 토큰 확인과 보고 내용 변환", async () => 
   const rows = parseAgentReport("SW|Node.js|v22.24.0\r\nSW|nginx|nginx version: nginx/1.26.3\nSW|Docker|error during connect\nnoise", techs, globalThis);
   assert.deepEqual(rows.map(r => [r.techId, r.to]), [["a", "22.24.0"], ["b", "1.26.3"], ["c", ""]]);
 });
+
+test("edition/agents: 허용 IP(CIDR), 토큰 해시 저장, 첫 IP 고정, 의심 변경 보류", async () => {
+  const { ipAllowed } = await import("../src/edition.js");
+  assert.equal(ipAllowed("10.0.0.5", []), true);
+  assert.equal(ipAllowed("::ffff:192.168.0.77", ["192.168.0.0/24"]), true);
+  assert.equal(ipAllowed("192.168.1.77", ["192.168.0.0/24", "10.0.0.5"]), false);
+  assert.equal(ipAllowed("10.0.0.5", ["192.168.0.0/24", "10.0.0.5"]), true);
+
+  const { issueToken, systemIdByToken, checkSource, splitSuspicious, getAgent } = await import("../src/agents.js");
+  const { compareVersions, parseVersion } = await import("../src/versions.js");
+  const tok = issueToken("s-pin");
+  const raw = fs.readFileSync(path.join(tmpDir, "data", "agents.json"), "utf8");
+  assert.ok(!raw.includes(tok), "토큰 원문은 저장하지 않음");
+  assert.equal(systemIdByToken(tok), "s-pin");
+  assert.equal(checkSource("s-pin", "10.0.0.5").ok, true);
+  assert.equal(checkSource("s-pin", "10.0.0.5").ok, true);
+  assert.equal(checkSource("s-pin", "10.0.0.9").ok, false);
+  assert.equal(getAgent("s-pin").pinnedIp, "10.0.0.5");
+  issueToken("s-pin"); // 재발급하면 고정 해제
+  assert.equal(getAgent("s-pin").pinnedIp, undefined);
+
+  const { apply, held } = splitSuspicious([
+    { techId: "a", name: "nginx", from: "1.26.0", to: "1.26.3" },
+    { techId: "b", name: "node", from: "22.24.0", to: "18.0.0" },
+    { techId: "c", name: "pg", from: "16.4", to: "17.2" },
+    { techId: "d", name: "new", from: "", to: "3.1.0" },
+    { techId: "e", name: "same", from: "1.0", to: "1.0" }
+  ], compareVersions, parseVersion);
+  assert.deepEqual(apply.map(r => r.techId), ["a", "d"]);
+  assert.deepEqual(held.map(r => [r.techId, r.reason]), [["b", "버전이 낮아짐"], ["c", "메이저 버전이 바뀜"]]);
+});

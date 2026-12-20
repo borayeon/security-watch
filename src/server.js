@@ -11,10 +11,14 @@ import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
-import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./versions.js";
+import { autoTargetVersion, kisaVersionExamples, impactVerdict, compareVersions, parseVersion } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
-import { sendDueDigest } from "./notifier.js";
-import { getAgents, getAgent, issueToken, systemIdByToken, recordReport, parseAgentReport, pruneAgents } from "./agents.js";
+import { sendDueDigest, sendTestMail } from "./notifier.js";
+import { getAgents, getAgent, issueToken, revokeAgent, systemIdByToken, checkSource, recordReport, parseAgentReport, pruneAgents,
+  publicAgent, splitSuspicious, setHeld, takeHeld } from "./agents.js";
+import { EDITION, EDITION_NAME, features, AGENT_PORT, AGENT_HOST, parseAllowList, ipAllowed, normalizeIp } from "./edition.js";
+import { getSettings, updateSettings, mailPublic, saveMail } from "./settings.js";
+import { execFile } from "node:child_process";
 import "../public/version-guide.js"; // globalThis.pickVersion / versionGuideFor (화면과 같은 버전 변환 규칙)
 
 const app = express();
@@ -126,6 +130,39 @@ function dueDateOf(p) {
   return d.toISOString().slice(0, 10);
 }
 
+// 보고 전용 서버: POST /api/agent/report 하나만, 허용 IP·요청 제한·토큰·첫 IP 고정으로 확인
+function startReceiver() {
+  const rx = express();
+  rx.disable("x-powered-by");
+  const hits = new Map(); // ip → { start, count, fails }
+  const WINDOW = 10 * 60 * 1000, MAX_REQ = 30, MAX_FAIL = 5;
+  rx.post("/api/agent/report", (req, res, next) => {
+    const ip = normalizeIp(req.socket.remoteAddress);
+    if (!ipAllowed(ip)) { console.warn(`[AGENT] 허용 IP가 아님: ${ip}`); return res.status(403).json({ error: "허용되지 않은 IP입니다." }); }
+    const now = Date.now();
+    let h = hits.get(ip);
+    if (!h || now - h.start > WINDOW) { h = { start: now, count: 0, fails: 0 }; hits.set(ip, h); }
+    h.count++;
+    if (h.count > MAX_REQ || h.fails >= MAX_FAIL) return res.status(429).json({ error: "요청이 너무 많습니다. 잠시 후 다시 시도하세요." });
+    req.swIp = ip; req.swHit = h;
+    next();
+  }, express.text({ type: () => true, limit: "64kb" }), (req, res) => {
+    const sid = systemIdByToken(req.headers["x-sw-token"]);
+    if (!sid) { req.swHit.fails++; return res.status(401).json({ error: "토큰이 올바르지 않습니다. Security Watch에서 설치 스크립트를 다시 받아 주세요." }); }
+    const src = checkSource(sid, req.swIp);
+    if (!src.ok) { req.swHit.fails++; console.warn(`[AGENT] ${sid}: 고정 IP(${src.pinnedIp})가 아닌 ${req.swIp}에서 보고 → 거부`); return res.status(403).json({ error: "이 토큰은 다른 서버에 고정되어 있습니다. Security Watch에서 IP 고정을 해제하거나 토큰을 재발급하세요." }); }
+    try {
+      const r = processReport(sid, typeof req.body === "string" ? req.body : "", "agent", req.swIp);
+      res.json({ ok: true, system: r.sys.name, reported: r.rows.length, changed: r.applied.map(a => `${a.name} ${a.from || "-"} -> ${a.to}`),
+        held: r.held.map(h => `${h.name} ${h.from} -> ${h.to} (${h.reason})`), failed: r.failed.map(f => f.name) });
+    } catch (error) { res.status(400).json({ error: error.message }); }
+  });
+  rx.use((_req, res) => res.status(404).end());
+  const srv = rx.listen(AGENT_PORT, AGENT_HOST, () => console.log(`[AGENT] 다른 서버의 보고 받기: http://${AGENT_HOST}:${AGENT_PORT}/api/agent/report (허용 IP: ${parseAllowList().join(", ") || "제한 없음"})`));
+  srv.on("error", (err) => console.error(`[AGENT] 보고 수신 포트 ${AGENT_PORT} 열기 실패:`, err.message));
+  return srv;
+}
+
 function localDay(d = new Date()) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
@@ -182,9 +219,8 @@ function overview() {
         issue: update || related.length > 0
       };
     });
-    const ag = agents[s.id];
-    const agent = ag ? { enabled: !!ag.token, lastReportAt: ag.lastReportAt || "", lastReport: ag.lastReport || null } : null;
-    return { ...s, techs, agent, issueCount: techs.filter(t => t.issue).length };
+    const agent = publicAgent(agents[s.id]);
+    return { ...s, techs, agent, local: features.localCheck && s.id === localSystemId(), issueCount: techs.filter(t => t.issue).length };
   });
 }
 
@@ -199,10 +235,7 @@ function hostnameOf(hostHeader = "") {
   if (h.startsWith("[")) return h.slice(0, h.indexOf("]") + 1);
   return h.replace(/:\d+$/, "");
 }
-// 자동 보고 에이전트는 다른 서버에서 이 PC의 IP 주소로 보내므로 Host 검사 대신 토큰으로 확인
-const AGENT_PATH = "/api/agent/report";
 app.use((req, res, next) => {
-  if (req.path === AGENT_PATH && req.method === "POST") return next();
   if (!allowedHostnames.has(hostnameOf(req.headers.host))) {
     return res.status(403).json({ error: "허용되지 않은 Host 헤더입니다." });
   }
@@ -339,6 +372,9 @@ function nextCollectAt(now = new Date()) {
   return d.toISOString();
 }
 app.get("/api/health", (_req, res) => res.json({
+  edition: EDITION,
+  editionName: EDITION_NAME,
+  features,
   pollEveryMin,
   nextCollectAt: nextCollectAt(),
   ok: true,
@@ -452,34 +488,92 @@ app.put("/api/systems", (req, res) => {
   }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
-// 버전 자동 보고 (각 서버의 에이전트 → 이 PC)
-app.post(AGENT_PATH, express.text({ type: () => true, limit: "64kb" }), (req, res) => {
-  const sid = systemIdByToken(req.headers["x-sw-token"]);
-  if (!sid) return res.status(401).json({ error: "토큰이 올바르지 않습니다. Security Watch에서 설치 스크립트를 다시 받아 주세요." });
+// ───────── 버전 보고 처리 (2단계: 이 PC 자체 점검, 3단계: 다른 서버의 보고) ─────────
+// 의심스러운 변경(버전이 낮아짐, 메이저가 바뀜)은 바로 반영하지 않고 보류 → 화면에서 확인 후 적용
+function processReport(sid, text, source, from = "") {
   const sys = getSystems().find(s => s.id === sid);
-  if (!sys) return res.status(404).json({ error: "시스템이 삭제되었습니다." });
+  if (!sys) throw new Error("시스템이 삭제되었습니다.");
+  const rows = parseAgentReport(text, sys.techs || [], globalThis);
+  const { apply, held } = splitSuspicious(rows, compareVersions, parseVersion);
+  const applied = applyReportedVersions(sid, apply.map(r => ({ techId: r.techId, to: r.to })), source);
+  setHeld(sid, held);
+  const failed = rows.filter(r => !r.to).map(r => ({ name: r.name, raw: r.raw }));
+  const reported = new Set(rows.map(r => r.techId));
+  const missing = (sys.techs || []).filter(t => !reported.has(t.id)).map(t => t.name);
+  recordReport(sid, { source, from, techs: rows.length, applied, held: held.map(h => ({ name: h.name, from: h.from, to: h.to, reason: h.reason })), failed, missing });
+  if (applied.length) {
+    recompute();
+    syncPostStatus(listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id));
+  }
+  console.log(`[${source === "local" ? "LOCAL" : "AGENT"}] ${sys.name}: 보고 ${rows.length}건, 변경 ${applied.length}건, 보류 ${held.length}건${from ? ` (${from})` : ""}`);
+  return { sys, rows, applied, held, failed };
+}
+
+const receiverInfo = () => ({ edition: EDITION, enabled: features.receiver, port: AGENT_PORT, allowIps: parseAllowList() });
+app.get("/api/agents/:sid", (req, res) => {
+  res.json({ ...(publicAgent(getAgent(req.params.sid)) || { enabled: false }), receiver: receiverInfo() });
+});
+app.post("/api/agents/:sid/token", (req, res) => {
+  if (!features.receiver) return res.status(403).json({ error: "다른 서버의 보고 받기는 3단계에서 AGENT_RECEIVER=on일 때만 쓸 수 있습니다." });
+  if (!getSystems().some(s => s.id === req.params.sid)) return res.status(404).json({ error: "먼저 시스템을 저장해 주세요." });
+  res.json({ token: issueToken(req.params.sid) });
+});
+app.delete("/api/agents/:sid", (req, res) => { revokeAgent(req.params.sid); res.json({ ok: true, systems: overview() }); });
+// 보류된 변경 적용 / 무시
+app.post("/api/agents/:sid/held", (req, res) => {
   try {
-    const rows = parseAgentReport(typeof req.body === "string" ? req.body : "", sys.techs || [], globalThis);
-    const applied = applyReportedVersions(sid, rows.filter(r => r.to).map(r => ({ techId: r.techId, to: r.to })), "agent");
-    const failed = rows.filter(r => !r.to).map(r => ({ name: r.name, raw: r.raw }));
-    const reported = new Set(rows.map(r => r.techId));
-    const missing = (sys.techs || []).filter(t => !reported.has(t.id)).map(t => t.name);
-    recordReport(sid, { from: req.ip || "", techs: rows.length, applied, failed, missing });
-    if (applied.length) {
+    const ids = Array.isArray(req.body?.techIds) ? req.body.techIds.map(String) : [];
+    const taken = takeHeld(req.params.sid, ids);
+    if (req.body?.apply && taken.length) {
+      applyReportedVersions(req.params.sid, taken.map(h => ({ techId: h.techId, to: h.to })), "agent");
       recompute();
       syncPostStatus(listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id));
     }
-    console.log(`[AGENT] ${sys.name}: 보고 ${rows.length}건, 변경 ${applied.length}건 (${req.ip || "?"})`);
-    res.json({ ok: true, system: sys.name, reported: rows.length, changed: applied.map(a => `${a.name} ${a.from || "-"} -> ${a.to}`), failed: failed.map(f => f.name) });
+    res.json({ ok: true, systems: overview() });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
-app.get("/api/agents/:sid", (req, res) => {
-  const a = getAgent(req.params.sid);
-  res.json({ token: a?.token || "", lastReportAt: a?.lastReportAt || "", lastReport: a?.lastReport || null, listenHost: host, port });
+
+// 2단계: 이 PC 자체 점검 (네트워크 수신 없음, 이 PC에서 버전 확인 명령만 실행)
+const localSystemId = () => getSettings().localSystemId || "";
+function runLocalCheck() {
+  return new Promise((resolve, reject) => {
+    if (!features.localCheck) return reject(new Error("이 PC 자동 점검은 2단계 이상에서 쓸 수 있습니다."));
+    const sid = localSystemId();
+    const sys = getSystems().find(s => s.id === sid);
+    if (!sys) return reject(new Error("'이 PC'로 지정한 시스템이 없습니다."));
+    const win = process.platform === "win32";
+    const { script } = globalThis.buildVersionScript(sys.name, sys.techs || [], win ? "ps" : "sh");
+    const [cmd, args] = win
+      ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + script]]
+      : ["sh", ["-c", script]];
+    execFile(cmd, args, { cwd: getSettings().localAppDir || appHome, timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" },
+      (err, stdout) => {
+        if (err && !stdout) return reject(new Error("버전 확인 명령을 실행하지 못했습니다: " + err.message));
+        try { const r = processReport(sid, stdout, "local"); resolve(r); } catch (e) { reject(e); }
+      });
+  });
+}
+app.put("/api/local-check", (req, res) => {
+  if (!features.localCheck) return res.status(403).json({ error: "이 PC 자동 점검은 2단계 이상에서 쓸 수 있습니다." });
+  const sid = String(req.body?.systemId || "");
+  if (sid && !getSystems().some(s => s.id === sid)) return res.status(404).json({ error: "시스템을 찾을 수 없습니다." });
+  updateSettings({ localSystemId: sid });
+  res.json({ ok: true, systems: overview() });
 });
-app.post("/api/agents/:sid/token", (req, res) => {
-  if (!getSystems().some(s => s.id === req.params.sid)) return res.status(404).json({ error: "먼저 시스템을 저장해 주세요." });
-  res.json({ token: issueToken(req.params.sid) });
+app.post("/api/local-check/run", async (_req, res) => {
+  try {
+    const r = await runLocalCheck();
+    res.json({ ok: true, applied: r.applied, held: r.held.map(h => ({ name: h.name, from: h.from, to: h.to, reason: h.reason })), failed: r.failed.map(f => f.name), systems: overview() });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+// 1단계: 메일 설정 (앱 화면에서)
+app.get("/api/settings/mail", (_req, res) => res.json(mailPublic()));
+app.put("/api/settings/mail", (req, res) => {
+  try { res.json(saveMail(req.body || {})); } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post("/api/settings/mail/test", async (_req, res) => {
+  try { await sendTestMail(); res.json({ ok: true }); } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
 function techOf(sid, tid) {
@@ -611,6 +705,16 @@ async function start() {
     process.exit(1);
   });
 
+  // 3단계: 다른 서버의 보고 받기 (켰을 때만). 대시보드와 다른 포트에서 보고 1개 경로만 받음
+  let receiver = null;
+  if (features.receiver) receiver = startReceiver();
+  else if (features.receiverRequested) console.log("[AGENT] 3단계이지만 AGENT_RECEIVER=on이 아니어서 다른 서버의 보고는 받지 않습니다.");
+
+  // 2단계: 이 PC 자체 점검 (매일 09:05)
+  const localTask = features.localCheck ? cron.schedule(process.env.LOCAL_CHECK_CRON || "5 9 * * *", () => {
+    if (localSystemId()) runLocalCheck().catch(err => console.warn("[LOCAL] 자체 점검 실패:", err.message));
+  }) : null;
+
   const task = cron.schedule(POLL_CRON, () => {
     runCollection().catch(error => console.error("[RSS] 정기 수집 실패:", error.message));
   });
@@ -626,6 +730,8 @@ async function start() {
 
   const shutdown = () => {
     try { digestTask.stop(); } catch {}
+    try { localTask?.stop(); } catch {}
+    try { receiver?.close(); } catch {}
     try { task.stop(); } catch {}
     try { saveDb(); } catch {}
     server.close(() => process.exit(0));

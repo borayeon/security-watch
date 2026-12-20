@@ -1,9 +1,21 @@
 import nodemailer from "nodemailer";
 import { computeSeverity, severityLabel } from "./severity.js";
 import { getCveScores } from "./db.js";
+import { mailConfig, mailConfigured } from "./settings.js";
 
-function configured() {
-  return Boolean(process.env.SMTP_HOST && process.env.MAIL_TO && process.env.MAIL_FROM);
+function configured() { return mailConfigured(); }
+function transport() {
+  const c = mailConfig();
+  return nodemailer.createTransport({ host: c.host, port: c.port, secure: c.secure, auth: c.user ? { user: c.user, pass: c.pass } : undefined });
+}
+const recipients = () => mailConfig().to.split(",").map(x => x.trim()).filter(Boolean);
+const sender = () => mailConfig().from;
+
+export async function sendTestMail() {
+  if (!configured()) throw new Error("SMTP 서버, 보내는 사람, 받는 사람을 먼저 입력해 주세요.");
+  await transport().sendMail({ from: sender(), to: recipients(), subject: "[Security Watch] 테스트 메일",
+    text: "Security Watch 메일 설정이 정상입니다. 관련 KISA 공지와 조치 기한 알림이 이 주소로 발송됩니다." });
+  return true;
 }
 
 export async function sendAlert(post) {
@@ -11,16 +23,7 @@ export async function sendAlert(post) {
     console.log("[MAIL] SMTP 미설정: 이메일 발송 생략 (대시보드에는 저장됨)");
     return false;
   }
-  const port = Number(process.env.SMTP_PORT || 587);
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port,
-    secure: String(process.env.SMTP_SECURE).toLowerCase() === "true",
-    auth: process.env.SMTP_USER ? {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS
-    } : undefined
-  });
+  const transporter = transport();
 
   // 메일 발송 시점의 심각도 (NVD 점수가 캐시에 있으면 사용, 없으면 KISA 본문 CVSS 또는 키워드 추정)
   const sev = computeSeverity(post, getCveScores(post.cves || []));
@@ -34,8 +37,8 @@ export async function sendAlert(post) {
   ).join("\n");
 
   await transporter.sendMail({
-    from: process.env.MAIL_FROM,
-    to: process.env.MAIL_TO.split(",").map(x => x.trim()).filter(Boolean),
+    from: sender(),
+    to: recipients(),
     subject: `[Security Watch] ${subjectTag}KISA 관련 보안공지: ${post.title}`,
     text: [
       "KISA 보안공지에서 등록 기술과 일치하는 키워드가 발견되었습니다.",
@@ -58,18 +61,12 @@ export async function sendAlert(post) {
 // 매일 아침 조치 기한 요약 메일 (기한 지남 + 곧 다가옴)
 export async function sendDueDigest(items, day) {
   if (!configured() || !items.length) return false;
-  const port = Number(process.env.SMTP_PORT || 587);
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port,
-    secure: String(process.env.SMTP_SECURE).toLowerCase() === "true",
-    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined
-  });
+  const transporter = transport();
   const over = items.filter(i => i.overdue), soon = items.filter(i => !i.overdue);
   const line = (i) => `- [${severityLabel(i.severity) || "미분류"}] ${i.system} / ${i.tech}: ${i.action} (기한 ${i.dueAt}, 공지 ${i.posts}건)`;
   await transporter.sendMail({
-    from: process.env.MAIL_FROM,
-    to: process.env.MAIL_TO.split(",").map(x => x.trim()).filter(Boolean),
+    from: sender(),
+    to: recipients(),
     subject: `[Security Watch] 조치 기한 알림 ${day}: 지연 ${over.length}건 · 임박 ${soon.length}건`,
     text: [
       `${day} 기준 조치 기한 현황입니다.`, "",
