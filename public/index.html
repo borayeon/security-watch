@@ -11,6 +11,7 @@
 <div class="layout">
   <aside class="side">
     <div class="brand"><div class="eyebrow">SECURITY OPERATIONS</div><h1>Security Watch</h1></div>
+    <button type="button" id="openPalette" class="palette-btn" data-tip="시스템·기술·공지·기능을 바로 찾아 이동합니다."><span>🔍 찾기 · 바로가기</span><kbd>Ctrl K</kbd></button>
 
     <nav class="tabs">
       <div class="nav-lbl">모니터링</div>
@@ -72,6 +73,7 @@
         </div>
       </div>
 
+      <div id="hero" class="hero"></div>
       <div id="today" class="card today" hidden></div>
       <div id="guide" class="guide">
         <div>
@@ -87,22 +89,6 @@
         <button id="guideClose" class="ghost">닫기 ×</button>
       </div>
 
-      <div class="stats">
-        <article class="warn-stat" data-stat-filter="all" data-tip="조치 항목(업데이트 필요 또는 미처리 관련 공지)이 1개 이상 있는 시스템 수. 클릭하면 전체 항목을 봅니다.">
-          <span>이슈 시스템</span><strong id="stSys">-</strong><small class="stat-sub" id="stSysSub">&nbsp;</small>
-        </article>
-        <article class="warn-stat" data-stat-filter="update" data-tip="업데이트할 버전(자동 계산 또는 직접 지정)이 있는 조치 항목 수. 클릭하면 업데이트 필요 항목만 필터링합니다.">
-          <span>업데이트 필요</span><strong id="stUpd">-</strong><small class="stat-sub" id="stUpdSub">&nbsp;</small>
-        </article>
-        <article data-stat-filter="posts" data-tip="아래 조치 항목들에 연결된 미처리 관련 KISA 공지의 고유 건수(여러 시스템에 걸려도 1건). 클릭하면 보안공지 탭으로 이동합니다.">
-          <span>미처리 관련 공지</span><strong id="stPost">-</strong><small class="stat-sub" id="stPostSub">&nbsp;</small>
-        </article>
-        <article data-stat-filter="systems" data-tip="모든 시스템에 등록된 총 기술 수. 클릭하면 시스템 관리 탭으로 이동합니다.">
-          <span>등록 기술</span><strong id="stTech">-</strong><small class="stat-sub" id="stTechSub">&nbsp;</small>
-        </article>
-      </div>
-
-      <div id="cvssBar" class="cvss-bar" hidden></div>
 
       <div id="newAlertBox" class="new-box" hidden></div>
 
@@ -308,6 +294,11 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <span class="spacer"></span>
       <button type="button" id="agentRefresh" class="ghost bordered">보고 상태 새로고침</button>
     </div>
+  </dialog>
+  <dialog id="palette" class="palette" aria-label="찾기 · 바로가기">
+    <input id="palQ" type="search" placeholder="시스템, 기술, 공지 제목, CVE, 기능 이름…" autocomplete="off" spellcheck="false">
+    <ul id="palList" role="listbox"></ul>
+    <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span></div>
   </dialog>
   <dialog id="secModal" class="modal wide sec-modal">
     <div class="modal-head">
