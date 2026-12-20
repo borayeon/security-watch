@@ -142,6 +142,7 @@
         <select id="status" hidden data-tip="처리 상태별로 필터링합니다."><option value="all">모든 상태</option><option>미확인</option><option>확인 중</option><option>조치 필요</option><option>조치 완료</option><option>영향 없음</option></select>
         <select id="severity" data-tip="심각도별로 필터링합니다. (긴급: CVSS 9.0 이상, 높음: 7.0 이상, 중간: 4.0 이상)"><option value="all">모든 심각도</option><option value="critical">긴급</option><option value="high">높음</option><option value="medium">중간</option><option value="low">낮음</option><option value="none">미분류</option></select>
         <label class="chk" data-tip="시스템 관리에 등록한 기술 이름·키워드를 파란색으로 강조합니다. (검색어는 노란색)"><input type="checkbox" id="kwHl" checked> 내 키워드 강조</label>
+        <label class="chk" data-tip="제목이 같은 공지(예: 'Node.js 제품 보안 업데이트 권고')는 가장 최근 것만 보여 주고, 지난 공지는 그 아래에 접어 둡니다."><input type="checkbox" id="latestOnly" checked> 같은 공지는 최신만</label>
         <span id="postCount" class="muted post-count"></span>
       </div>
       <div id="statusChips" class="status-chips" role="tablist" aria-label="처리 상태"></div>

@@ -182,6 +182,12 @@ export function recomputeMatches(matchFn) {
   return rows.length;
 }
 
+// 게시일은 RSS(ISO 시각)와 게시판 목록('YYYY-MM-DD')이 섞여 있어 날짜 10자리로만 비교하고,
+// 같은 날짜 안에서는 KISA 게시글 번호(nttId, 클수록 최신) → 수집 시각 순으로 정렬
+const POST_ORDER = `substr(COALESCE(NULLIF(published_at, ''), first_seen_at), 1, 10) DESC,
+    CAST(CASE WHEN instr(link, 'nttId=') > 0 THEN substr(link, instr(link, 'nttId=') + 6) ELSE '0' END AS INTEGER) DESC,
+    first_seen_at DESC`;
+
 const likeEsc = (s) => s.replace(/[\\%_]/g, "\\$&");
 
 export function listPosts({ q = "", relevance = "all", status = "all", severity = "all", limit = 500 } = {}) {
@@ -201,7 +207,7 @@ export function listPosts({ q = "", relevance = "all", status = "all", severity 
   const limitClause = Number.isFinite(limitNum) && limitNum > 0 ? " LIMIT ?" : "";
   if (limitClause) params.push(Math.floor(limitNum));
   const sql = `SELECT * FROM posts ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""}
-    ORDER BY COALESCE(published_at, first_seen_at) DESC${limitClause}`;
+    ORDER BY ${POST_ORDER}${limitClause}`;
   const stmt = db.prepare(sql);
   stmt.bind(params);
   const rows = [];
@@ -259,7 +265,7 @@ export function upsertCveScore(cve, { score = null, severity = "", version = "",
 
 // 아직 조회하지 않았거나, 점수가 없어서 재조회 시점이 지난 CVE (최근 공지 우선)
 export function listCvesWithoutScore(limit = 40) {
-  const rows = db.exec("SELECT cves FROM posts ORDER BY COALESCE(published_at, first_seen_at) DESC")[0]?.values || [];
+  const rows = db.exec(`SELECT cves FROM posts ORDER BY ${POST_ORDER}`)[0]?.values || [];
   const known = new Map();
   for (const [cve, score, fetchedAt] of db.exec("SELECT cve, score, fetched_at FROM cve_scores")[0]?.values || []) {
     known.set(cve, { score, fetchedAt });

@@ -215,6 +215,23 @@ function postRow(p, newIds, key, kind) {
   </div>`;
 }
 
+// 펼친 관련 공지 목록: 같은 제목이 반복되면 최신 1건만 보이고 지난 공지는 접어 둠
+function actPostsHtml(posts, newIds, key, kind) {
+  if (!latestOnly()) return posts.map(p => postRow(p, newIds, key, kind)).join("");
+  const byDate = [...posts].sort((a, b) => String(b.published_at || "").slice(0, 10).localeCompare(String(a.published_at || "").slice(0, 10)));
+  const latestOf = new Map(groupSameTitle(byDate).map(g => [g.key, g]));
+  // 심각도 순서는 그대로 두고, 각 제목 묶음이 처음 나오는 자리에 최신 공지를 놓음
+  const seen = new Set();
+  return posts.map(p => {
+    const g = latestOf.get(titleKey(p.title) || p.id);
+    if (!g || seen.has(g.key)) return "";
+    seen.add(g.key);
+    return postRow(g.latest, newIds, key, kind) + (g.older.length
+      ? `<details class="older-group in-act"><summary><span>같은 제목의 지난 공지 ${g.older.length}건</span></summary>${g.older.map(o => postRow(o, newIds, key, kind)).join("")}</details>`
+      : "");
+  }).join("");
+}
+
 // 이슈 항목 1건(시스템 × 기술)의 상태와 해야 할 일
 function actionOf(t) {
   const cur = t.currentVersion || "";
@@ -397,7 +414,7 @@ function renderIssues() {
         </div>
         <div class="act-btns">${itemButtons(s, t, a, isOpen)}</div>
       </div>
-      ${isOpen ? `<div class="act-posts">${t.posts.map(p => postRow(p, newIds, key, a.kind)).join("")}</div>` : ""}
+      ${isOpen ? `<div class="act-posts">${actPostsHtml(t.posts, newIds, key, a.kind)}</div>` : ""}
     </div>`;
   }).join("");
 
@@ -1388,6 +1405,24 @@ function highlight(text, terms, kw = []) {
 // 등록한 모든 기술의 검색 키워드 (기술명 + 자동 키워드 + 추가 키워드)
 const myKeywords = () => [...new Set(data.flatMap(s => s.techs).flatMap(t => t.keywords || [t.name]).filter(Boolean))];
 let postsSeq = 0;
+// 같은 제목(예: 'Node.js 제품 보안 업데이트 권고')으로 반복되는 공지는 최신 1건만 앞에 두고 나머지는 접음
+// posts는 최신순으로 정렬되어 있어야 함
+const OPEN_ST = new Set(["미확인", "확인 중", "조치 필요"]);
+const titleKey = (t) => String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+function groupSameTitle(posts) {
+  const map = new Map();
+  const out = [];
+  for (const p of posts) {
+    const key = titleKey(p.title) || p.id;
+    const g = map.get(key);
+    if (g) g.older.push(p);
+    else { const ng = { key, latest: p, older: [] }; map.set(key, ng); out.push(ng); }
+  }
+  return out;
+}
+const LATEST_ONLY = "sw.latestOnly";
+function latestOnly() { return $("latestOnly")?.checked !== false; }
+
 async function loadPosts() {
   const seq = ++postsSeq;
   const q = $("search").value.trim();
@@ -1397,7 +1432,8 @@ async function loadPosts() {
   const status = $("status").value;
   // 상태별 건수를 보여 주려고 상태는 화면에서 거름
   const params = new URLSearchParams({ q, relevance: rel, status: "all", severity: $("severity").value });
-  const openDetails = new Set([...document.querySelectorAll("#posts details[open]")].map(d => d.dataset.pid));
+  const openDetails = new Set([...document.querySelectorAll("#posts details.post-detail[open]")].map(d => d.dataset.pid));
+  const openGroups = new Set([...document.querySelectorAll("#posts details.older-group[open]")].map(d => d.dataset.group));
   let all, unmatched = [];
   try {
     [all, unmatched] = await Promise.all([
@@ -1411,15 +1447,17 @@ async function loadPosts() {
   renderStatusChips(all, status);
   renderRelNotice(all, unmatched, rel === "matched" && !q);
   $("posts").className = `card list st-filter-${status === "all" ? "all" : ST_KEY[status]}`;
-  $("postCount").textContent = q
+  const groups = latestOnly() ? groupSameTitle(posts) : posts.map(p => ({ key: p.id, latest: p, older: [] }));
+  const folded = posts.length - groups.length;
+  $("postCount").textContent = (q
     ? `'${q}' 검색 결과 ${posts.length}건 (전체 공지에서 검색)`
-    : `${status === "all" ? "" : `'${status}' `}${posts.length}건`;
+    : `${status === "all" ? "" : `'${status}' `}${posts.length}건`) + (folded ? ` · 지난 공지 ${folded}건 접힘` : "");
   const newIds = getNewIds();
   const kw = $("kwHl")?.checked === false ? [] : myKeywords();
-  $("posts").innerHTML = posts.length ? posts.map(p => {
+  const article = (p, older = false) => {
     const isNew = newIds.has(p.id);
     const flash = lastChanged?.id === p.id ? "flash" : "";
-    return `<article class="post st-${ST_KEY[p.status] || "unread"} ${isNew ? "is-new" : ""} ${flash}" data-pid="${esc(p.id)}">
+    return `<article class="post st-${ST_KEY[p.status] || "unread"} ${isNew ? "is-new" : ""} ${older ? "is-older" : ""} ${flash}" data-pid="${esc(p.id)}">
       <div>
         <h3>${isNew ? `<span class="badge new">NEW</span> ` : ""}<a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${highlight(p.title, terms, kw)}</a></h3>
         <div class="meta">${sevBadge(p)}<span>${esc(fmtDate(p.published_at) || "게시일 미확인")}</span>
@@ -1434,6 +1472,17 @@ async function loadPosts() {
       </div>
       ${statusSelect(p)}
     </article>`;
+  };
+  $("posts").innerHTML = posts.length ? groups.map(g => {
+    if (!g.older.length) return article(g.latest);
+    const openOld = g.older.filter(p => OPEN_ST.has(p.status));
+    const bulk = openOld.length
+      ? `<button type="button" class="ghost small" data-older-done="${esc(openOld.map(p => p.id).join(","))}" data-tip="최신 공지로 대체된 지난 공지 ${openOld.length}건을 '조치 완료'로 한 번에 정리합니다.">지난 공지 ${openOld.length}건 조치 완료</button>`
+      : "";
+    return article(g.latest) + `<details class="older-group" data-group="${esc(g.key)}"${openGroups.has(g.key) ? " open" : ""}>
+      <summary><span>같은 제목의 지난 공지 ${g.older.length}건${openOld.length ? ` <span class="muted">(미처리 ${openOld.length}건)</span>` : ""}</span>${bulk}</summary>
+      ${g.older.map(p => article(p, true)).join("")}
+    </details>`;
   }).join("") : `<div class="empty">${q ? `'${esc(q)}'에 해당하는 공지가 없습니다.<br><span class="muted">다른 단어로 검색하거나 상태 필터를 '전체'로 바꿔 보세요.</span>` : status !== "all" ? `'${esc(status)}' 상태인 공지가 없습니다.` : "조건에 맞는 공지가 없습니다."}</div>`;
   // 방금 상태를 바꾼 공지가 다른 필터로 빠졌으면 어디로 갔는지 알려 줌
   if (lastChanged && !posts.some(p => p.id === lastChanged.id) && status !== "all") {
@@ -1490,6 +1539,28 @@ $("relevance").addEventListener("change", loadPosts);
 $("severity").addEventListener("change", loadPosts);
 $("status").addEventListener("change", loadPosts);
 $("kwHl")?.addEventListener("change", loadPosts);
+if ($("latestOnly")) {
+  $("latestOnly").checked = localStorage.getItem(LATEST_ONLY) !== "0";
+  $("latestOnly").addEventListener("change", () => { localStorage.setItem(LATEST_ONLY, $("latestOnly").checked ? "1" : "0"); loadPosts(); });
+}
+// 지난 공지 일괄 '조치 완료'
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-older-done]");
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation(); // summary 안의 버튼이라 접기/펼치기가 같이 일어나지 않게
+  const ids = b.dataset.olderDone.split(",").filter(Boolean);
+  if (!ids.length || !confirm(`최신 공지로 대체된 지난 공지 ${ids.length}건을 '조치 완료'로 바꿀까요?\n(각 공지의 상태는 나중에 다시 바꿀 수 있습니다)`)) return;
+  b.disabled = true;
+  try {
+    for (const id of ids) {
+      await api(`/api/posts/${enc(id)}/status`, { method: "PATCH", body: JSON.stringify({ status: "조치 완료" }) });
+      clearNewId(id);
+    }
+    note(`지난 공지 ${ids.length}건을 '조치 완료'로 정리했습니다.`);
+    await Promise.all([loadSystems(), loadStats()]);
+    loadPosts();
+  } catch (err) { alert("지난 공지 정리 실패: " + err.message); b.disabled = false; }
+});
 
 $("refreshIssues")?.addEventListener("click", async () => {
   const b = $("refreshIssues");

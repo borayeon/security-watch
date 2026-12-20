@@ -765,6 +765,22 @@ main { max-width: 1140px; width: 100%; margin: 0 auto; padding: 24px 28px 44px; 
 .meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--muted); }
 .chip { font-size: 11px; background: var(--blue-soft); color: #1d4ed8; padding: 2px 8px; border-radius: 999px; font-weight: 500; }
 
+/* 같은 제목의 지난 공지 (최신 공지 아래에 접힘) */
+.older-group { border-top: 1px dashed #e3e8f0; margin: 0 0 4px; font-size: 12px; }
+.older-group > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 0 6px 14px; cursor: pointer; color: var(--muted); user-select: none; list-style: none;
+}
+.older-group > summary::-webkit-details-marker { display: none; }
+.older-group > summary::before { content: "▸"; margin-left: -14px; width: 14px; flex: none; }
+.older-group[open] > summary::before { content: "▾"; }
+.older-group > summary > span { flex: 1; }
+.older-group > summary:hover { color: var(--blue); }
+.older-group .post.is-older { opacity: .78; padding-left: 14px; }
+.older-group .post.is-older:first-of-type { border-top: 1px solid #eef1f6; }
+.older-group.in-act { margin: 0; padding-left: 4px; }
+.older-group.in-act .issue-post { opacity: .78; }
+
 .post-detail { margin-top: 7px; font-size: 12px; }
 .post-detail summary { cursor: pointer; color: var(--blue); user-select: none; font-weight: 500; }
 .ver-list {
