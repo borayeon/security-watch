@@ -149,7 +149,7 @@ function todayLocal() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-export function updateStatus(id, status, actionDate) {
+export function updateStatus(id, status, actionDate, save = true) {
   const stmt = db.prepare("SELECT status, action_date FROM posts WHERE id = ?");
   stmt.bind([id]);
   const cur = stmt.step() ? stmt.getAsObject() : null;
@@ -164,7 +164,7 @@ export function updateStatus(id, status, actionDate) {
     nextDate = todayLocal();
   }
   db.run("UPDATE posts SET status = ?, action_date = ? WHERE id = ?", [nextStatus, nextDate, id]);
-  saveDb();
+  if (save) saveDb(); // 여러 건을 한꺼번에 바꿀 때는 마지막에 한 번만 저장
   return { status: nextStatus, action_date: nextDate };
 }
 

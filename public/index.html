@@ -155,6 +155,19 @@
         <span id="postCount" class="muted post-count"></span>
       </div>
       <div id="statusChips" class="status-chips" role="tablist" aria-label="처리 상태"></div>
+      <div id="bulkBar" class="bulk-bar">
+        <label class="bulk-all" data-tip="지금 목록에 보이는 공지를 모두 선택"><input type="checkbox" id="pickAll"> 모두 선택</label>
+        <span id="bulkCount" class="bulk-count"></span>
+        <span class="bulk-btns">
+          <button type="button" class="st-btn st-unread" data-bulk-st="미확인" disabled>미확인</button>
+          <button type="button" class="st-btn st-checking" data-bulk-st="확인 중" disabled>확인 중</button>
+          <button type="button" class="st-btn st-needed" data-bulk-st="조치 필요" disabled>조치 필요</button>
+          <button type="button" class="st-btn st-done" data-bulk-st="조치 완료" disabled>조치 완료</button>
+          <button type="button" class="st-btn st-na" data-bulk-st="영향 없음" disabled>영향 없음</button>
+        </span>
+        <button type="button" id="bulkClear" class="ghost small" hidden>선택 해제</button>
+        <span id="bulkHint" class="muted bulk-hint">상태 버튼을 한 번 누르면 바로 바뀝니다 · 여러 건은 체크 후 한 번에 · 단축키 1~5 (마우스를 올린 공지)</span>
+      </div>
       <div id="relNotice" class="rel-notice" hidden></div>
       <div id="posts" class="card list"></div>
     </section>

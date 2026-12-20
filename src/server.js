@@ -431,6 +431,37 @@ app.patch("/api/posts/:id/status", (req, res) => {
   res.json({ ok: true, ...updated });
 });
 
+// 여러 공지 상태를 한 번에 (보안공지 화면의 선택 일괄 변경, 되돌리기)
+//  { ids: [...], status } 또는 { items: [{ id, status, actionDate }] }
+app.post("/api/posts/status", (req, res) => {
+  const body = req.body || {};
+  const items = Array.isArray(body.items) ? body.items
+    : Array.isArray(body.ids) ? body.ids.map(id => ({ id, status: body.status })) : [];
+  if (!items.length || items.length > 1000) return res.status(400).json({ error: "바꿀 공지를 1~1000건 골라 주세요." });
+  for (const it of items) {
+    if (!STATUSES.includes(it.status)) return res.status(400).json({ error: "허용되지 않은 상태입니다." });
+    if (it.actionDate !== undefined && it.actionDate !== "" && it.actionDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(it.actionDate))) {
+      return res.status(400).json({ error: "조치 일자 형식은 YYYY-MM-DD여야 합니다." });
+    }
+  }
+  const before = listPosts({ limit: 0 });
+  const prev = new Map(before.map(p => [p.id, p]));
+  const changed = [], reopened = [];
+  for (const it of items) {
+    const id = String(it.id || "");
+    const old = prev.get(id);
+    if (!old) continue;
+    const date = it.actionDate !== undefined ? (it.actionDate || "") : (OPEN.has(it.status) ? "" : undefined);
+    const u = updateStatus(id, it.status, date, false);
+    if (!u) continue;
+    changed.push({ id, status: u.status, action_date: u.action_date, before: { status: old.status, actionDate: old.action_date || "" } });
+    if (OPEN.has(it.status)) reopened.push(id);
+  }
+  if (changed.length) saveDb();
+  if (reopened.length) unackPosts(null, null, reopened);
+  res.json({ ok: true, changed });
+});
+
 app.get("/api/systems", (_req, res) => res.json(overview()));
 // 시스템 관리에서 새로 입력한 기술: KISA 공지에 적힌 해결 버전 형식 (현재 버전 입력 안내용)
 app.get("/api/version-guide", (req, res) => {

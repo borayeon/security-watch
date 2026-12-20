@@ -524,10 +524,16 @@ async function saveAll(silent = false) {
 /* ───────── 이슈 탭 ───────── */
 // 처리 상태별 색 구분용 키
 const ST_KEY = { "미확인": "unread", "확인 중": "checking", "조치 필요": "needed", "조치 완료": "done", "영향 없음": "na" };
+// 공지 상태: 드롭다운 대신 한 번 클릭으로 바꾸는 버튼 (단축키 1~5)
+const ST_SHORT = { "미확인": "미확인", "확인 중": "확인 중", "조치 필요": "조치 필요", "조치 완료": "조치 완료", "영향 없음": "영향 없음" };
 function statusSelect(p) {
-  return `<span class="post-ctrl"><input type="date" class="act-date" data-post-date="${esc(p.id)}" value="${esc(toDateVal(p.action_date))}" data-tip="조치 일자 (조치 완료·영향 없음 선택 시 오늘 날짜가 자동 기록되며 직접 수정 가능)"><select class="st-sel st-${ST_KEY[p.status] || "unread"}" data-post="${esc(p.id)}" data-tip="공지 처리 상태. '조치 완료' 또는 '영향 없음'으로 바꾸면 이슈에서 빠집니다.">${STATUSES.map(s => `<option ${p.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></span>`;
-}
-// 펼친 공지 한 건: 이 시스템·기술에서만 처리하는 버튼 (공지 전체 상태는 보안공지 탭에서)
+  const closed = !OPEN_ST.has(p.status);
+  return `<div class="post-ctrl" data-ctrl="${esc(p.id)}">
+    <div class="st-seg" role="group" aria-label="처리 상태">${STATUSES.map((s, i) =>
+      `<button type="button" class="st-btn st-${ST_KEY[s]} ${p.status === s ? "on" : ""}" data-set-st="${esc(s)}" data-pid="${esc(p.id)}" aria-pressed="${p.status === s}" data-tip="${esc(s)}(으)로 바꾸기 · 단축키 ${i + 1}">${ST_SHORT[s]}</button>`).join("")}</div>
+    <label class="act-date-wrap" ${closed ? "" : "hidden"} data-tip="조치 일자 (조치 완료·영향 없음으로 바꾸면 오늘 날짜가 자동 기록되며 직접 수정 가능)">조치일 <input type="date" class="act-date" data-post-date="${esc(p.id)}" value="${esc(toDateVal(p.action_date))}"></label>
+  </div>`;
+}// 펼친 공지 한 건: 이 시스템·기술에서만 처리하는 버튼 (공지 전체 상태는 보안공지 탭에서)
 function postRow(p, newIds, key, kind) {
   const isNew = newIds.has(p.id);
   const done = kind === "update" ? "" : `<button class="ghost small" data-post-ack="${esc(key)}|${esc(p.id)}|done" data-tip="이 시스템에서 이 공지 조치를 마쳤습니다.">조치 완료</button>`;
@@ -1276,18 +1282,6 @@ document.addEventListener("click", async (e) => {
 
 document.addEventListener("change", async (e) => {
   const el = e.target;
-  if (el.dataset.post) {
-    try {
-      clearNewId(el.dataset.post);
-      el.className = `st-sel st-${ST_KEY[el.value] || "unread"}`;
-      const r = await api(`/api/posts/${enc(el.dataset.post)}/status`, { method: "PATCH", body: JSON.stringify({ status: el.value }) });
-      lastChanged = { id: el.dataset.post, status: el.value };
-      const dateInput = el.closest(".post-ctrl")?.querySelector("[data-post-date]");
-      if (dateInput && r.action_date !== undefined) dateInput.value = toDateVal(r.action_date);
-      await Promise.all([loadSystems(), loadStats()]);
-      if (!$("tab-posts").hidden) loadPosts();
-    } catch (err) { alert("상태 변경 실패: " + err.message); }
-  }
   if (el.dataset.postDate) {
     try {
       await api(`/api/posts/${enc(el.dataset.postDate)}/status`, { method: "PATCH", body: JSON.stringify({ actionDate: el.value }) });
@@ -2065,7 +2059,8 @@ async function loadPosts() {
   const article = (p, older = false) => {
     const isNew = newIds.has(p.id);
     const flash = lastChanged?.id === p.id ? "flash" : "";
-    return `<article class="post st-${ST_KEY[p.status] || "unread"} ${isNew ? "is-new" : ""} ${older ? "is-older" : ""} ${flash}" data-pid="${esc(p.id)}">
+    return `<article class="post st-${ST_KEY[p.status] || "unread"} ${isNew ? "is-new" : ""} ${older ? "is-older" : ""} ${flash} ${picked.has(p.id) ? "picked" : ""}" data-pid="${esc(p.id)}" tabindex="-1">
+      <label class="pick" data-tip="선택해서 여러 공지를 한 번에 바꾸기 (Shift+클릭으로 범위 선택)"><input type="checkbox" data-pick="${esc(p.id)}" ${picked.has(p.id) ? "checked" : ""}></label>
       <div>
         <h3>${isNew ? `<span class="badge new">NEW</span> ` : ""}<a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${highlight(p.title, terms, kw)}</a></h3>
         <div class="meta">${sevBadge(p)}<span>${esc(fmtDate(p.published_at) || "게시일 미확인")}</span>
@@ -2077,8 +2072,8 @@ async function loadPosts() {
           ${p.extracted_versions?.length ? `<div class="ver-list">${p.extracted_versions.slice(0, 8).map(v => `<span>${highlight([v.cve, v.product, v.affected, v.fixed ? "→ " + v.fixed : ""].filter(Boolean).join(" | "), terms, kw)}</span>`).join("")}</div>` : ""}
           ${p.content ? `<pre>${highlight(p.content.slice(0, 1500), terms, kw)}${p.content.length > 1500 ? "\n..." : ""}</pre>` : ""}
         </details>` : ""}
+        ${statusSelect(p)}
       </div>
-      ${statusSelect(p)}
     </article>`;
   };
   $("posts").innerHTML = posts.length ? groups.map(g => {
@@ -2092,6 +2087,8 @@ async function loadPosts() {
       ${g.older.map(p => article(p, true)).join("")}
     </details>`;
   }).join("") : `<div class="empty">${q ? `'${esc(q)}'에 해당하는 공지가 없습니다.<br><span class="muted">다른 단어로 검색하거나 상태 필터를 '전체'로 바꿔 보세요.</span>` : status !== "all" ? `'${esc(status)}' 상태인 공지가 없습니다.` : "조건에 맞는 공지가 없습니다."}</div>`;
+  for (const id of [...picked]) if (!all.some(p => p.id === id)) picked.delete(id);
+  renderBulkBar();
   // 방금 상태를 바꾼 공지가 다른 필터로 빠졌으면 어디로 갔는지 알려 줌
   if (lastChanged && !posts.some(p => p.id === lastChanged.id) && status !== "all") {
     note(`'${lastChanged.status}'(으)로 바뀌어 '${status}' 목록에서 빠졌습니다. 위의 '${lastChanged.status}' 탭에서 볼 수 있습니다.`);
@@ -2099,6 +2096,103 @@ async function loadPosts() {
   lastChanged = null;
 }
 let lastChanged = null; // { id, status } 방금 상태를 바꾼 공지 (다시 그릴 때 강조)
+
+/* ───────── 공지 상태 바꾸기: 한 번 클릭 · 여러 개 선택 · 단축키 · 되돌리기 ───────── */
+const picked = new Set();   // 선택한 공지 id
+// 지금 화면에 보이는 공지 순서 (접힌 지난 공지는 제외) - 모두 선택·Shift 범위 선택용
+const visibleIds = () => [...document.querySelectorAll("#posts [data-pick]")].filter(cb => !cb.closest("details:not([open])")).map(cb => cb.dataset.pick);
+let lastPick = null, hoverPid = null;
+
+function renderBulkBar() {
+  const bar = $("bulkBar");
+  if (!bar) return;
+  const n = picked.size;
+  const shown = visibleIds();
+  const allOn = shown.length > 0 && shown.every(id => picked.has(id));
+  $("pickAll").checked = allOn;
+  $("pickAll").indeterminate = n > 0 && !allOn;
+  bar.classList.toggle("on", n > 0);
+  $("bulkCount").textContent = n ? `${n}건 선택` : "";
+  bar.querySelectorAll("[data-bulk-st]").forEach(b => { b.disabled = !n; });
+  $("bulkClear").hidden = !n;
+  $("bulkHint").hidden = !!n;
+}
+function setPicked(id, on) {
+  on ? picked.add(id) : picked.delete(id);
+  const art = document.querySelector(`#posts article[data-pid="${CSS.escape(id)}"]`);
+  art?.classList.toggle("picked", on);
+  const cb = art?.querySelector("[data-pick]");
+  if (cb) cb.checked = on;
+}
+// 화면을 먼저 바꾸고(바로 반응), 서버에 저장한 뒤 목록·통계를 새로 고침
+async function changeStatus(ids, status, { undo = true } = {}) {
+  ids = ids.filter(Boolean);
+  if (!ids.length) return;
+  for (const id of ids) {
+    const art = document.querySelector(`#posts article[data-pid="${CSS.escape(id)}"]`);
+    if (!art) continue;
+    art.className = art.className.replace(/\bst-(unread|checking|needed|done|na)\b/, `st-${ST_KEY[status]}`);
+    art.querySelectorAll("[data-set-st]").forEach(b => { const on = b.dataset.setSt === status; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+    art.querySelector(".act-date-wrap")?.toggleAttribute("hidden", OPEN_ST.has(status));
+    clearNewId(id);
+  }
+  try {
+    const r = await api("/api/posts/status", { method: "POST", body: JSON.stringify({ ids, status }) });
+    const changed = r.changed.filter(c => c.before.status !== status);
+    lastChanged = ids.length === 1 ? { id: ids[0], status } : null;
+    if (undo && changed.length) {
+      noteUndo(`${changed.length === 1 ? "공지 1건" : `공지 ${changed.length}건`}을 '${status}'(으)로 바꿨습니다.`, async () => {
+        await api("/api/posts/status", { method: "POST", body: JSON.stringify({ items: changed.map(c => ({ id: c.id, status: c.before.status, actionDate: c.before.actionDate || "" })) }) });
+        note("되돌렸습니다.");
+        await Promise.all([loadSystems(), loadStats()]);
+        loadPosts();
+      });
+    }
+    await Promise.all([loadSystems(), loadStats()]);
+    if (!$("tab-posts").hidden) loadPosts();
+  } catch (err) { alert("상태 변경 실패: " + err.message); loadPosts(); }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-set-st]");
+  if (b) { e.preventDefault(); changeStatus([b.dataset.pid], b.dataset.setSt); return; }
+  const bulk = e.target.closest("[data-bulk-st]");
+  if (bulk) {
+    const ids = [...picked];
+    if (ids.length >= 20 && !confirm(`선택한 공지 ${ids.length}건을 '${bulk.dataset.bulkSt}'(으)로 바꿀까요?`)) return;
+    picked.clear();
+    changeStatus(ids, bulk.dataset.bulkSt);
+    return;
+  }
+  if (e.target.closest("#bulkClear")) { [...picked].forEach(id => setPicked(id, false)); renderBulkBar(); }
+});
+document.addEventListener("click", (e) => {
+  const cb = e.target.closest("[data-pick]");
+  if (!cb) return;
+  const id = cb.dataset.pick;
+  if (e.shiftKey && lastPick && lastPick !== id) {
+    const shown = visibleIds();
+    const a = shown.indexOf(lastPick), b = shown.indexOf(id);
+    if (a >= 0 && b >= 0) shown.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => setPicked(x, cb.checked));
+  } else setPicked(id, cb.checked);
+  lastPick = id;
+  renderBulkBar();
+});
+$("pickAll")?.addEventListener("change", (e) => { visibleIds().forEach(id => setPicked(id, e.target.checked)); renderBulkBar(); });
+document.addEventListener("mouseover", (e) => { const a = e.target.closest("#posts article[data-pid]"); hoverPid = a ? a.dataset.pid : hoverPid; });
+$("posts")?.addEventListener("mouseleave", () => { hoverPid = null; });
+// 단축키: 1~5 = 미확인·확인 중·조치 필요·조치 완료·영향 없음 (선택한 공지가 있으면 그 공지들, 없으면 마우스가 올라간 공지), Esc = 선택 해제
+document.addEventListener("keydown", (e) => {
+  if ($("tab-posts").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest?.("input:not([type=checkbox]), select, textarea") || document.querySelector("dialog[open]")) return;
+  if (e.key === "Escape" && picked.size) { [...picked].forEach(id => setPicked(id, false)); renderBulkBar(); return; }
+  const i = Number(e.key) - 1;
+  if (!(i >= 0 && i < STATUSES.length)) return;
+  const ids = picked.size ? [...picked] : (hoverPid ? [hoverPid] : []);
+  if (!ids.length) { note("상태를 바꿀 공지에 마우스를 올리거나 체크한 뒤 1~5를 누르세요."); return; }
+  e.preventDefault();
+  if (picked.size) picked.clear();
+  changeStatus(ids, STATUSES[i]);
+});
 
 // 상태 탭: 전체 · 미확인 · 확인 중 · 조치 필요 · 조치 완료 · 영향 없음 (건수 포함)
 function renderStatusChips(all, cur) {
@@ -2160,10 +2254,8 @@ document.addEventListener("click", async (e) => {
   if (!ids.length || !confirm(`최신 공지로 대체된 지난 공지 ${ids.length}건을 '조치 완료'로 바꿀까요?\n(각 공지의 상태는 나중에 다시 바꿀 수 있습니다)`)) return;
   b.disabled = true;
   try {
-    for (const id of ids) {
-      await api(`/api/posts/${enc(id)}/status`, { method: "PATCH", body: JSON.stringify({ status: "조치 완료" }) });
-      clearNewId(id);
-    }
+    await api("/api/posts/status", { method: "POST", body: JSON.stringify({ ids, status: "조치 완료" }) });
+    ids.forEach(clearNewId);
     note(`지난 공지 ${ids.length}건을 '조치 완료'로 정리했습니다.`);
     await Promise.all([loadSystems(), loadStats()]);
     loadPosts();
