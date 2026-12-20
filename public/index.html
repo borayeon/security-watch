@@ -153,14 +153,14 @@
     <!-- 시스템 관리 -->
     <section id="tab-systems" class="tab" hidden>
       <div class="page-head">
-        <div><h2>시스템 관리</h2><p>기술 이름과 현재 버전만 입력하면 됩니다. 검색 키워드와 업데이트할 버전은 자동으로 채워집니다.</p></div>
+        <div><h2>시스템 관리</h2><p>기술 이름과 현재 버전만 입력하면 됩니다. 업데이트할 버전은 KISA 공지로 자동 계산되고, 변경 내용은 자동 저장됩니다.</p></div>
         <div class="btns">
           <div class="menu">
             <button type="button" class="secondary" data-menu data-tip="CSV·텍스트로 여러 기술을 한 번에 등록합니다.">일괄 등록 ▾</button>
             <div class="menu-pop" hidden>
               <div class="menu-sep">CSV</div>
               <button id="csvTemplate" class="menu-item" data-tip="시스템·기술을 엑셀에서 입력할 수 있는 CSV 양식을 받습니다. 등록된 시스템이 있으면 현재 내용이 채워집니다.">CSV 양식 받기</button>
-              <button id="csvImport" class="menu-item" data-tip="작성한 CSV 파일을 불러와 시스템·기술을 일괄 등록/수정합니다. 불러온 뒤 '저장'을 눌러야 반영됩니다.">CSV 불러오기</button>
+              <button id="csvImport" class="menu-item" data-tip="작성한 CSV 파일을 불러와 시스템·기술을 일괄 등록/수정합니다. 불러오면 자동 저장됩니다.">CSV 불러오기</button>
               <div class="menu-sep">텍스트</div>
               <button id="openImport" class="menu-item" data-tip="시스템 설명이나 GPT 응답 텍스트를 붙여넣어 기술과 버전을 자동으로 채웁니다.">텍스트 · GPT 결과로 등록</button>
               <div class="menu-sep">추천</div>
@@ -169,7 +169,7 @@
           </div>
           <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
           <button id="addSys" class="secondary" data-tip="새 시스템(서버, 클라우드, 장비 등)을 추가합니다.">+ 시스템 추가</button>
-          <button id="saveSys" data-tip="변경 내용을 저장합니다. 저장하면 공지 매칭도 다시 계산됩니다.">저장</button>
+          <button id="saveSys" class="save-state" data-state="idle" data-tip="시스템 관리의 변경 내용은 자동으로 저장됩니다. 눌러서 바로 저장할 수도 있습니다.">✓ 자동 저장됨</button>
         </div>
       </div>
       <div id="systems"></div>
@@ -218,6 +218,28 @@
     <div class="modal-btns">
       <button type="button" id="importCancel" class="ghost">취소</button>
       <button type="button" id="applyImport" class="done" disabled>시스템에 적용</button>
+    </div>
+  </dialog>
+  <dialog id="verModal" class="modal wide">
+    <div class="modal-head">
+      <h3>버전 자동 수집 · <span id="verSysName"></span></h3>
+      <button type="button" id="verClose" class="ghost small">닫기 ×</button>
+    </div>
+    <p class="muted">① 스크립트를 복사해 이 시스템(서버)에서 실행 → ② 출력된 <code>SW|</code> 줄을 아래에 붙여넣기 → ③ 바뀐 버전을 확인하고 적용. 버전은 KISA 공지와 같은 형식으로 자동 변환됩니다.</p>
+    <div class="ver-tabs" role="tablist">
+      <button type="button" class="ver-tab" data-ver-kind="ps">Windows (PowerShell)</button>
+      <button type="button" class="ver-tab" data-ver-kind="sh">Linux · macOS (Bash)</button>
+      <span class="spacer"></span>
+      <button type="button" id="verCopy" class="secondary small">스크립트 복사</button>
+    </div>
+    <textarea id="verScript" rows="7" readonly spellcheck="false"></textarea>
+    <label class="cfg-lbl" for="verPaste">실행 결과 붙여넣기</label>
+    <textarea id="verPaste" rows="5" spellcheck="false" placeholder="SW|Node.js|v22.13.0
+SW|Nginx|nginx version: nginx/1.26.0"></textarea>
+    <div id="verPreview"></div>
+    <div class="modal-btns">
+      <button type="button" id="verCancel" class="ghost">취소</button>
+      <button type="button" id="verApply" class="done" disabled>버전 적용</button>
     </div>
   </dialog>
   <div id="suggestBox" class="suggest" hidden></div>

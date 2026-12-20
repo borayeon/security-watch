@@ -177,17 +177,71 @@ async function loadStats() {
   $("postBadge").textContent = s.pending || "";
   return s;
 }
-function setDirty(v) {
+// 시스템 관리는 자동 저장: 입력 칸을 벗어나거나(change) 잠시 입력을 멈추면 저장
+// 이름이 빈 기술(방금 추가한 줄)은 저장에서 빼고 화면에는 그대로 둠
+let editSeq = 0;          // 편집할 때마다 증가 (저장 중에 또 고쳤는지 확인)
+let saveTimer = null;
+let savePromise = null;
+function setSaveState(state, msg = "") {
+  const b = $("saveSys");
+  const label = { idle: "✓ 자동 저장됨", pending: "저장 대기…", saving: "저장 중…", blocked: "⚠ 저장 안 됨", error: "⚠ 저장 실패" }[state];
+  b.textContent = label;
+  b.dataset.state = state;
+  b.dataset.tip = msg || "시스템 관리의 변경 내용은 자동으로 저장됩니다. 눌러서 바로 저장할 수도 있습니다.";
+}
+function setDirty(v, delay = 1500) {
   dirty = v;
-  $("saveSys").textContent = v ? "저장 (변경됨)" : "저장";
-  $("saveSys").classList.toggle("pulse", v);
+  if (!v) { clearTimeout(saveTimer); setSaveState("idle"); return; }
+  editSeq++;
+  setSaveState("pending");
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => saveAll(true).catch(() => {}), delay);
+}
+// 포커스와 커서 위치를 지키면서 시스템 목록 다시 그리기
+function renderSystemsKeepFocus() {
+  const a = document.activeElement;
+  const sel = a?.closest?.("#systems") && a.dataset?.f
+    ? `[data-s="${a.dataset.s}"]${a.dataset.t !== undefined ? `[data-t="${a.dataset.t}"]` : ":not([data-t])"}[data-f="${a.dataset.f}"]` : "";
+  const caret = sel && typeof a.selectionStart === "number" ? [a.selectionStart, a.selectionEnd] : null;
+  renderSystems();
+  if (!sel) return;
+  const el = document.querySelector(`#systems ${sel}`);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  if (caret) try { el.setSelectionRange(...caret); } catch {}
 }
 async function saveAll(silent = false) {
-  const saved = await api("/api/systems", { method: "PUT", body: JSON.stringify(edit) });
-  setDirty(false);
-  applyServerSystems(saved, { forceRender: true });
-  loadPosts(); loadStats();
-  if (!silent) note("저장했습니다.");
+  clearTimeout(saveTimer);
+  if (savePromise) { await savePromise.catch(() => {}); if (!dirty) return; }
+  // 추천 목록을 고르는 중이면 다 고른 뒤에 저장
+  if (silent && !document.getElementById("suggestBox")?.hidden && document.activeElement?.matches?.('input[data-f="name"][data-t]')) { saveTimer = setTimeout(() => saveAll(true).catch(() => {}), 1200); return; }
+  const emptySys = edit.find(s => !String(s.name || "").trim());
+  if (emptySys) { setSaveState("blocked", "시스템 이름이 비어 있어 저장하지 않았습니다. 이름을 입력해 주세요."); return; }
+  const seq = editSeq;
+  // 이름 없는 기술(입력 중인 새 줄)은 서버에 보내지 않고 화면에 다시 붙임
+  const blanks = new Map(edit.map(s => [s.id, s.techs.filter(t => !String(t.name || "").trim())]));
+  const payload = edit.map(s => ({ ...s, techs: s.techs.filter(t => String(t.name || "").trim()) }));
+  setSaveState("saving");
+  savePromise = (async () => {
+    const saved = await api("/api/systems", { method: "PUT", body: JSON.stringify(payload) });
+    if (seq !== editSeq) { applyServerSystems(saved); return; } // 저장 중에 또 고쳤으면 다음 저장에서 반영
+    dirty = false;
+    lastDataJson = JSON.stringify(saved);
+    data = saved;
+    edit = structuredClone(saved);
+    for (const s of edit) s.techs.push(...(blanks.get(s.id) || []));
+    renderSystemsKeepFocus();
+    renderIssues();
+    setSaveState("idle");
+    loadPosts(); loadStats();
+    if (!silent) note("저장했습니다.");
+  })();
+  try { await savePromise; }
+  catch (err) { setSaveState("error", `저장 실패: ${err.message}`); if (!silent) alert("저장 실패: " + err.message); throw err; }
+  finally {
+    savePromise = null;
+    if (dirty && seq !== editSeq) setDirty(true, 300);
+  }
 }
 
 /* ───────── 이슈 탭 ───────── */
@@ -580,12 +634,20 @@ function renderSystems() {
         <span class="arrow">▸</span><strong>${esc(s.name || "(이름 없음)")}</strong>
         <span class="muted">기술 ${s.techs.length}개</span>
         ${cnt ? `<span class="badge warn">이슈 ${cnt}</span>` : `<span class="badge good">정상</span>`}
+        ${isOpen ? "" : `<span class="sys-chips">${s.techs.filter(t => String(t.name || "").trim()).map(t => {
+          const tg = effTarget(t);
+          const fmt = verWarn(t) && !verWarn(t).startsWith("끝자리");
+          const cls = tg ? "upd" : fmt || !String(t.currentVersion || "").trim() ? "warn" : isIssue(t) ? "chk" : "ok";
+          const ver = String(t.currentVersion || "").trim() || "버전?";
+          return `<span class="sys-chip ${cls}">${esc(t.name)} <span>${esc(ver)}${tg ? ` → <b>${esc(tg)}</b>` : ""}</span></span>`;
+        }).join("")}</span>`}
       </button>
       ${isOpen ? `<div class="sys-body">
         <div class="sys-name">
           <label>시스템 이름</label>
           <input data-s="${si}" data-f="name" value="${esc(s.name)}" placeholder="예: 클라우드 운영 서버" data-tip="시스템(서버/클라우드/장비) 이름">
           <span class="spacer"></span>
+          <button class="secondary" data-vercollect="${si}" data-tip="이 시스템에서 스크립트를 한 번 실행해 모든 기술의 현재 버전을 한꺼번에 채웁니다.">버전 자동 수집</button>
           <button class="ghost danger" data-delsys="${si}" data-tip="이 시스템과 하위 기술을 모두 삭제합니다. (저장 시 반영)">시스템 삭제</button>
         </div>
         <div class="trow thead">
@@ -607,7 +669,7 @@ function renderSystems() {
             <span class="row-actions">
               <button class="done small" data-done="${esc(s.id)}|${esc(t.id)}" ${needs(t) ? "" : "hidden"} data-tip="업데이트를 마쳤으면 누르세요. 현재 버전이 ${esc(target || "업데이트할 버전")}(으)로 갱신됩니다.">완료</button>
               ${ackBtn(s, t)}
-              <button class="ghost small ${adv ? "on" : ""}" data-adv="${esc(key)}" data-tip="검색 키워드, 버전 직접 지정, 조치 일자, KISA 링크 (선택 사항)">설정 ${adv ? "▴" : "▾"}</button>
+              <button class="ghost small ${adv ? "on" : ""}" data-adv="${esc(key)}" data-tip="추가 검색 키워드, 업데이트할 버전 직접 지정 (보통은 필요 없음)">설정 ${adv ? "▴" : "▾"}</button>
               <button class="ghost danger small" data-deltech="${si}|${ti}" data-tip="이 기술 삭제 (저장 시 반영)">삭제</button>
             </span>
           </div>
@@ -621,17 +683,10 @@ function renderSystems() {
               <input data-s="${si}" data-t="${ti}" data-f="targetVersion" value="${esc(t.targetVersion)}" placeholder="${esc(t.autoTarget ? `비워두면 자동 (${t.autoTarget})` : "비워두면 자동 계산")}">
               <small>자동 계산 값을 무시하고 싶을 때만 입력</small>
             </label>
-            <label>최근 조치 일자
-              <input type="date" data-s="${si}" data-t="${ti}" data-f="updatedAt" value="${esc(toDateVal(t.updatedAt))}">
-              <small>업데이트 완료 시 자동 기록</small>
-            </label>
-            <label>KISA 링크
-              <input data-s="${si}" data-t="${ti}" data-f="advisoryLink" value="${esc(t.advisoryLink)}" placeholder="비워두면 관련 공지 링크 사용">
-              <small>보고서 참고 자료에 사용</small>
-            </label>
-            ${edit.length > 1 ? `<label>다른 시스템으로 이동
-              <select data-move="${si}|${ti}"><option value="">선택</option>${edit.map((o, oi) => oi === si ? "" : `<option value="${oi}">${esc(o.name)}</option>`).join("")}</select>
-            </label>` : ""}
+            <div class="tadv-info">
+              <span>최근 조치: <b>${esc(t.updatedAt ? fmtDate(t.updatedAt) : "기록 없음")}</b></span>
+              <small>'완료'를 누르면 자동 기록됩니다. 보고서의 참고 링크는 관련 KISA 공지 링크가 자동으로 쓰입니다.</small>
+            </div>
           </div>` : ""}
         </div>`;
         }).join("")}
@@ -649,7 +704,7 @@ document.addEventListener("input", (e) => {
   const obj = isTech ? s.techs[Number(el.dataset.t)] : s;
   const f = el.dataset.f;
   obj[f] = f === "aliases" ? el.value.split(",").map(x => x.trim()).filter(Boolean) : el.value;
-  setDirty(true);
+  setDirty(true, 2500);
   if (isTech && (f === "currentVersion" || f === "targetVersion")) {
     const row = el.closest(".tech");
     const doneBtn = row.querySelector("[data-done]");
@@ -674,10 +729,7 @@ document.addEventListener("input", (e) => {
 let pendingDone = null;
 async function complete(sid, tid) {
   try {
-    if (dirty) {
-      if (!confirm("시스템 관리에 저장하지 않은 변경 사항이 있습니다. 저장한 뒤 진행할까요?")) return;
-      await saveAll(true);
-    }
+    if (dirty) await saveAll(true);
     const t = data.find(s => s.id === sid)?.techs.find(x => x.id === tid);
     const sys = data.find(s => s.id === sid);
     if (!t) return;
@@ -713,10 +765,7 @@ $("doneForm").addEventListener("submit", async (e) => {
 });
 async function undoUpdate(sid, tid, name = "") {
   try {
-    if (dirty) {
-      if (!confirm("시스템 관리에 저장하지 않은 변경 사항이 있습니다. 저장한 뒤 되돌릴까요?")) return;
-      await saveAll(true);
-    }
+    if (dirty) await saveAll(true);
     const updated = await api(`/api/systems/${enc(sid)}/techs/${enc(tid)}/undo`, { method: "POST", body: "{}" });
     applyServerSystems(updated, { forceRender: true });
     loadStats(); if (!$("tab-posts").hidden) loadPosts();
@@ -812,26 +861,18 @@ document.addEventListener("click", async (e) => {
   else if (d.deltech) {
     const [si, ti] = d.deltech.split("|").map(Number);
     const t = edit[si].techs[ti];
-    if (t.name && !confirm(`'${t.name}' 기술을 삭제할까요? (저장해야 반영됩니다)`)) return;
-    edit[si].techs.splice(ti, 1); setDirty(true); renderSystems();
+    if (t.name && !confirm(`'${t.name}' 기술을 삭제할까요?`)) return;
+    edit[si].techs.splice(ti, 1); setDirty(true, 0); renderSystems();
   }
   else if (d.delsys) {
     const s = edit[Number(d.delsys)];
-    if (!confirm(`'${s.name}' 시스템과 하위 기술 ${s.techs.length}개를 삭제할까요? (저장해야 반영됩니다)`)) return;
-    edit.splice(Number(d.delsys), 1); setDirty(true); renderSystems();
+    if (!confirm(`'${s.name}' 시스템과 하위 기술 ${s.techs.length}개를 삭제할까요?`)) return;
+    edit.splice(Number(d.delsys), 1); setDirty(true, 0); renderSystems();
   }
 });
 
 document.addEventListener("change", async (e) => {
   const el = e.target;
-  if (el.dataset.move !== undefined && el.value !== "") {
-    const [si, ti] = el.dataset.move.split("|").map(Number);
-    const [t] = edit[si].techs.splice(ti, 1);
-    const to = edit[Number(el.value)];
-    to.techs.push(t); open.add(to.id);
-    setDirty(true); renderSystems();
-    note(`'${t.name}'을(를) '${to.name}'(으)로 옮겼습니다. 저장을 눌러 주세요.`);
-  }
   if (el.dataset.post) {
     try {
       clearNewId(el.dataset.post);
@@ -860,8 +901,83 @@ $("addSys").addEventListener("click", () => {
   const input = document.querySelector(`input[data-s="${edit.length - 1}"][data-f="name"]:not([data-t])`);
   input?.focus(); input?.select();
 });
+/* ───────── 버전 자동 수집 (스크립트 실행 결과 붙여넣기) ───────── */
+let verSi = -1, verScriptKind = localStorage.getItem("sw.verScriptKind") || "ps", verChanges = [];
+function openVerCollect(si) {
+  verSi = si;
+  $("verSysName").textContent = edit[si]?.name || "";
+  $("verPaste").value = "";
+  renderVerScript(); renderVerPreview();
+  $("verModal").showModal();
+}
+function renderVerScript() {
+  const s = edit[verSi];
+  if (!s) return;
+  document.querySelectorAll("[data-ver-kind]").forEach(b => b.classList.toggle("on", b.dataset.verKind === verScriptKind));
+  const { script } = window.buildVersionScript(s.name, s.techs, verScriptKind);
+  $("verScript").value = script;
+}
+// 붙여넣은 결과 → 기술별 새 버전
+function parseVerPaste() {
+  const s = edit[verSi];
+  if (!s) return [];
+  const byName = new Map(s.techs.map((t, ti) => [String(t.name || "").trim().toLowerCase(), ti]));
+  const out = new Map();
+  for (const line of $("verPaste").value.split(/\r?\n/)) {
+    const m = line.match(/SW\|([^|]+)\|(.*)$/);
+    if (!m) continue;
+    const ti = byName.get(m[1].trim().toLowerCase());
+    if (ti === undefined) continue;
+    const t = s.techs[ti];
+    const ver = window.pickVersion(window.versionGuideFor(t.name), m[2]);
+    out.set(ti, { ti, name: t.name, from: String(t.currentVersion || ""), to: ver, raw: m[2].trim() });
+  }
+  return [...out.values()];
+}
+function renderVerPreview() {
+  const rows = parseVerPaste();
+  verChanges = rows.filter(r => r.to && r.to !== r.from);
+  const s = edit[verSi];
+  const seen = new Set(rows.map(r => r.ti));
+  const missing = (s?.techs || []).filter((t, ti) => String(t.name || "").trim() && !seen.has(ti)).map(t => t.name);
+  $("verApply").disabled = !verChanges.length;
+  $("verApply").textContent = verChanges.length ? `버전 ${verChanges.length}개 적용` : "버전 적용";
+  if (!rows.length) { $("verPreview").innerHTML = ""; return; }
+  $("verPreview").innerHTML = `<div class="ver-prev">${rows.map(r => {
+    const st = !r.to ? `<span class="muted" data-tip="${esc(r.raw.slice(0, 300))}">버전을 찾지 못함 (명령 실패)</span>`
+      : r.to === r.from ? `<span class="muted">변경 없음</span>`
+      : `<span class="vflow">${esc(r.from || "미입력")} <i>→</i> <b>${esc(r.to)}</b></span>`;
+    return `<div class="ver-prev-row"><strong>${esc(r.name)}</strong>${st}</div>`;
+  }).join("")}</div>${missing.length ? `<p class="muted small-note">결과가 없는 기술(직접 입력): ${esc(missing.join(", "))}</p>` : ""}`;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-vercollect]");
+  if (b) { openVerCollect(Number(b.dataset.vercollect)); return; }
+  const k = e.target.closest("[data-ver-kind]");
+  if (k) { verScriptKind = k.dataset.verKind; localStorage.setItem("sw.verScriptKind", verScriptKind); renderVerScript(); }
+});
+$("verPaste").addEventListener("input", renderVerPreview);
+$("verCopy").addEventListener("click", () => copy($("verScript").value, "스크립트를 복사했습니다. 서버에서 실행해 주세요."));
+$("verClose").addEventListener("click", () => $("verModal").close());
+$("verCancel").addEventListener("click", () => $("verModal").close());
+$("verApply").addEventListener("click", () => {
+  const s = edit[verSi];
+  if (!s || !verChanges.length) return;
+  for (const c of verChanges) s.techs[c.ti].currentVersion = c.to;
+  $("verModal").close();
+  open.add(s.id);
+  renderSystems();
+  setDirty(true, 0);
+  note(`${s.name}: 버전 ${verChanges.length}개를 갱신했습니다. (${verChanges.map(c => `${c.name} ${c.to}`).join(", ")})`);
+});
+
 $("saveSys").addEventListener("click", async () => {
-  try { await saveAll(); } catch (err) { alert("저장 실패: " + err.message); }
+  try { await saveAll(); } catch {}
+});
+// 입력 칸을 벗어나면 바로 저장
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  if (el.closest?.("#systems") && el.dataset.s !== undefined && el.dataset.f && dirty) setDirty(true, 200);
 });
 window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
@@ -953,6 +1069,7 @@ function applySuggest(i) {
 document.addEventListener("focusin", (e) => {
   const el = e.target;
   if (el.matches?.('input[data-s][data-t][data-f="name"]')) openSuggest(el);
+  else if (!el.closest?.("#suggestBox")) hideSuggest();
 });
 document.addEventListener("click", (e) => {
   const el = e.target;
@@ -1132,7 +1249,7 @@ $("applyImport").addEventListener("click", () => {
   setDirty(true);
   renderSystems();
   $("importModal").close();
-  note(`'${targetSys.name}'에 ${added}개 기술을 채웠습니다. 확인 후 '저장'을 눌러 주세요.`);
+  note(`'${targetSys.name}'에 ${added}개 기술을 채웠습니다. 자동 저장됩니다.`);
 });
 
 /* ───────── CSV 양식 · 불러오기 ───────── */
@@ -1256,7 +1373,7 @@ $("csvFile").addEventListener("change", async () => {
   if (!addedTech && !updatedTech) return note(`등록할 행이 없습니다. '시스템'과 '기술' 칸을 채워 주세요. (건너뜀 ${skipped}행)`);
   setDirty(true);
   renderSystems();
-  note(`CSV 불러오기: 시스템 ${addedSys}개 추가, 기술 ${addedTech}개 추가 · ${updatedTech}개 수정${skipped ? `, ${skipped}행 건너뜀` : ""}. 확인 후 '저장'을 눌러 주세요.`);
+  note(`CSV 불러오기: 시스템 ${addedSys}개 추가, 기술 ${addedTech}개 추가 · ${updatedTech}개 수정${skipped ? `, ${skipped}행 건너뜀` : ""}. 자동 저장됩니다.`);
 });
 
 /* ───────── 보고서 설정 · 복사 · 내보내기 ───────── */
