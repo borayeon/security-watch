@@ -60,26 +60,62 @@ export function autoTargetVersion(tech, posts = []) {
     const hits = named.filter(v => techMatches(String(v.product).toLowerCase(), tech));
     const use = hits.length ? hits : (named.length ? [] : rows);
     for (const v of use) {
-      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id });
+      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id, affected: v.affected });
     }
   }
   if (!candidates.length) return null;
   const pick = (list, highest) => list.sort((a, b) => compareVersions(a.ver, b.ver) * (highest ? -1 : 1))[0];
-  if (!cur) return pick(candidates, true);
+  const out = (c) => ({ ver: c.ver, post: c.post });
+  if (!cur) return out(pick(candidates, true));
   // 공지마다 필요한 해결 버전을 구한 뒤, 그중 가장 높은 버전 (모든 공지를 한 번에 해결)
   const byPost = new Map();
   for (const c of candidates) byPost.set(c.post, [...(byPost.get(c.post) || []), c]);
   const results = [...byPost.values()].map(list => targetForPost(cur, list)).filter(Boolean);
   const needed = results.filter(r => r.ver);
-  if (needed.length) return pick(needed, true);
+  if (needed.length) return out(pick(needed, true));
   return results.length ? { ver: "", post: "", patched: true } : null;
+}
+
+// 영향 버전 칸("25.0.0 이상 26.15.0 미만", "22.24.0 미만", "1.23.3" 등)에 현재 버전이 들어가는지
+// true / false, 해석할 수 없으면 null
+export function inAffectedRange(cur, affected) {
+  const txt = String(affected ?? "").trim();
+  if (!txt || !cur?.length) return null;
+  const V = String.raw`v?(\d+(?:\.\d+)*)`;
+  const lo = txt.match(new RegExp(`${V}\\s*(이상|초과)`));
+  const hi = txt.match(new RegExp(`${V}\\s*(미만|이하)`));
+  const tilde = txt.match(new RegExp(`^${V}\\s*[~～]\\s*${V}$`));
+  if (tilde) {
+    const a = parseVersion(tilde[1]), b = parseVersion(tilde[2]);
+    if (!isCompatibleVersion(cur, a)) return null;
+    return compareVersions(cur, a) >= 0 && compareVersions(cur, b) <= 0;
+  }
+  if (!lo && !hi) {
+    if (!new RegExp(`^${V}$`).test(txt)) return null;
+    return compareVersions(cur, parseVersion(txt)) === 0;
+  }
+  for (const [m, isLo] of [[lo, true], [hi, false]]) {
+    if (!m) continue;
+    const v = parseVersion(m[1]);
+    if (!isCompatibleVersion(cur, v)) return null;
+    const c = compareVersions(cur, v);
+    if (isLo && (m[2] === "이상" ? c < 0 : c <= 0)) return false;
+    if (!isLo && (m[2] === "미만" ? c >= 0 : c > 0)) return false;
+  }
+  return true;
 }
 
 // 공지 1건의 해결 버전 후보 중 현재 버전에 맞는 것
 function targetForPost(cur, candidates) {
   const pick = (list) => list.sort((a, b) => compareVersions(a.ver, b.ver))[0];
-  const comparable = candidates.filter(c => isCompatibleVersion(cur, parseVersion(c.ver)));
+  let comparable = candidates.filter(c => isCompatibleVersion(cur, parseVersion(c.ver)));
   if (!comparable.length) return null;
+  // 영향 버전 범위가 적혀 있으면 현재 버전이 들어가는 행만 사용
+  // (Node.js 22.x 사용 중인데 '26.0.0 이상 26.15.1 미만'만 있는 공지 → 26.15.1을 권하지 않음)
+  const ranged = comparable.map(c => ({ c, r: inAffectedRange(cur, c.affected) }));
+  if (ranged.some(x => x.r === true)) comparable = ranged.filter(x => x.r === true).map(x => x.c);
+  else if (ranged.every(x => x.r === false)) return { ver: "", post: "", patched: true };
+  else comparable = ranged.filter(x => x.r !== false).map(x => x.c);
   // 현재 버전과 가장 가까운 계열의 해결 버전만 사용
   // (PostgreSQL 16.x 사용 중이면 17.x 권고 안 함, nginx 1.26.x 사용 중이면 1.27.x 권고 안 함)
   const shared = (v) => { const x = parseVersion(v); let n = 0; while (n < x.length && n < cur.length && x[n] === cur[n]) n++; return n; };

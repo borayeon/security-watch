@@ -374,3 +374,33 @@ test("matcher: Windows·SQL 같은 일반 단어는 제목에서만 매칭", asy
   assert.equal(techMatches(pg, sqlSrv), false);
   assert.equal(techMatches(pg, { name: "PostgreSQL" }), true);
 });
+
+test("matcher: URL·부품명·다른 회사 공지의 지원 환경 표기는 오탐으로 보지 않음", () => {
+  const node = { name: "Node.js", aliases: ["nodejs", "node"] };
+  const ibm = "IBM 제품 보안 업데이트 권고\n□ 개요 o AIX 취약점\n□ 참고사이트 [1] https://www.ibm.com/support/pages/node/7298611";
+  assert.equal(techMatches(ibm, node), false);
+  const google = "Google 제품 보안 업데이트 권고\nBrotli 취약점 [4] https://nodejs.org/en/blog/vulnerability/x";
+  assert.equal(techMatches(google, node), false);
+  const mongo = "MongoDB 제품 보안 업데이트 권고\n□ 설명 o Node.js Driver에서 발생하는 취약점\nNode.js Driver | 7.8.0";
+  assert.equal(techMatches(mongo, node), false);
+  assert.equal(techMatches("Node.js 제품 보안 업데이트 권고\nNode.js 26.15.1 이상", node), true);
+
+  const winSrv = { name: "Windows Server", aliases: ["windows", "microsoft", "윈도우"] };
+  assert.equal(techMatches("NVIDIA 제품 보안 업데이트 권고\nVirtual GPU Manager (Azure Local, Windows Server)", winSrv), false);
+  assert.equal(techMatches("Microsoft 제품 보안 업데이트 권고\nMicrosoft Exchange Server Subscription Edition RTM", winSrv), false);
+  assert.equal(techMatches("MS 12월 보안 위협에 따른 정기 보안 업데이트 권고\nWindows Server 2025 | 긴급", winSrv), true);
+
+  assert.equal(techMatches("MS 10월 보안 위협에 따른 정기 보안 업데이트 권고\n권한 상승 | SQLite | CVE-2026-1", { name: "SQLite" }), false);
+  assert.equal(techMatches("PHP 보안 대응 수칙\n컨테이너 이미지(도커 등)도 별도 확인", { name: "Docker", aliases: ["도커"] }), false);
+  assert.equal(techMatches("IIS NET 취약점 보안점검 권고\n본문", { name: "Windows IIS" }), true);
+});
+
+test("versions: 영향 버전 범위 밖의 공지는 다른 계열 버전을 권하지 않음", async () => {
+  const { autoTargetVersion } = await import("../src/versions.js");
+  const p = (id, rows) => ({ id, extracted_versions: rows.map(([affected, fixed]) => ({ product: "Node.js", affected, fixed })) });
+  const only26 = p("b", [["26.0.0 이상 26.15.1 미만", "26.15.1 이상"]]);
+  const multi = p("a", [["22.24.0 미만", "22.24.0 이상"], ["23.0.0 이상 24.24.0 미만", "24.24.0 이상"], ["25.0.0 이상 26.15.0 미만", "26.15.0 이상"]]);
+  assert.deepEqual(autoTargetVersion({ name: "Node.js", currentVersion: "22.13.0" }, [only26, multi]), { ver: "22.24.0", post: "a" });
+  assert.equal(autoTargetVersion({ name: "Node.js", currentVersion: "22.13.0" }, [only26]).patched, true);
+  assert.equal(autoTargetVersion({ name: "Node.js", currentVersion: "26.15.0" }, [only26, multi]).ver, "26.15.1");
+});

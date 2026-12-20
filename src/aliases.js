@@ -2,7 +2,10 @@
 export const ALIAS_HINTS = {
   "node.js": ["nodejs", "node"],
   "postgresql": ["postgres"],
-  "windows server": ["windows", "microsoft", "윈도우"],
+  "windows server": ["windows", "윈도우"],
+  "windows iis": ["iis", "microsoft iis", "internet information services"],
+  "iis": ["microsoft iis", "internet information services"],
+  "express": ["express.js", "expressjs"],
   "microsoft": ["ms", "windows", "마이크로소프트"],
   "microsoft iis": ["iis", "microsoft"],
   "microsoft azure": ["azure", "애저"],
@@ -29,7 +32,7 @@ export const ALIAS_HINTS = {
 // (예: TeamViewer 공지 본문의 '지원 OS: Windows'만으로 Windows Server와 일치시키지 않음)
 export const GENERIC_KEYWORDS = new Set([
   "windows", "윈도우", "microsoft", "마이크로소프트", "ms", "linux", "리눅스", "sql", "server", "서버",
-  "office", "오피스", "edge", "google", "apple", "oracle", "ibm", "cisco", "apache"
+  "office", "오피스", "edge", "node", "google", "apple", "oracle", "ibm", "cisco", "apache"
 ]);
 
 // 끝의 버전·연도·에디션 표기를 뗀 기본 이름

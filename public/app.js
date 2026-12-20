@@ -1743,7 +1743,9 @@ showTab(location.hash.slice(1));
   if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
   checkNew();
 })();
-setInterval(() => { health(); loadSystems(); loadStats(); checkNew(); if (!$("tab-posts").hidden) loadPosts(); }, 60000);
+// 서버가 잠시 꺼져 있어도 콘솔에 처리되지 않은 오류가 쌓이지 않게 각각 잡아 둠 (상태 표시는 health()가 담당)
+const quiet = (fn) => Promise.resolve().then(fn).catch(() => {});
+setInterval(() => { quiet(health); quiet(loadSystems); quiet(loadStats); quiet(checkNew); if (!$("tab-posts").hidden) quiet(loadPosts); }, 60000);
 
 /* ───────── 드롭다운 메뉴 ───────── */
 function closeMenus(except) {
