@@ -93,8 +93,74 @@ function showTab(name) {
 $$("[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
+/* ───────── 매일 자동 보고 (에이전트) ───────── */
+const AGENT_STALE_H = 36; // 매일 보고인데 36시간 넘게 소식이 없으면 끊김
+function agentAge(at) { return at ? (Date.now() - new Date(at).getTime()) / 3600000 : Infinity; }
+function agentOf(sid) { return (data || []).find(s => s.id === sid)?.agent || null; }
+function agentBadge(sid) {
+  const a = agentOf(sid);
+  if (!a?.enabled) return "";
+  if (!a.lastReportAt) return `<span class="badge agent-wait" data-tip="설치 스크립트를 서버에서 실행하면 첫 보고가 들어옵니다.">자동 보고 대기</span>`;
+  const h = agentAge(a.lastReportAt);
+  const when = h < 1 ? "방금" : h < 48 ? `${Math.floor(h)}시간 전` : `${Math.floor(h / 24)}일 전`;
+  return h > AGENT_STALE_H
+    ? `<span class="badge agent-stale" data-tip="마지막 자동 보고: ${esc(fmtDateTime(a.lastReportAt))}. 서버의 예약 작업이 멈췄거나 이 PC에 접속하지 못하고 있습니다.">자동 보고 끊김 · ${when}</span>`
+    : `<span class="badge agent-ok" data-tip="마지막 자동 보고: ${esc(fmtDateTime(a.lastReportAt))}">자동 보고 · ${when}</span>`;
+}
+let agentSid = "", agentKind = localStorage.getItem("sw.agentKind") || "ps", agentInfo = null;
+async function openAgent(si) {
+  const s = edit[si];
+  if (!s || !(data || []).some(x => x.id === s.id)) return alert("시스템이 아직 저장되지 않았습니다. 잠시 후 다시 눌러 주세요.");
+  agentSid = s.id;
+  $("agentSysName").textContent = s.name;
+  $("agentUrl").value = localStorage.getItem("sw.agentUrl") || location.origin;
+  await loadAgentInfo(true);
+  $("agentModal").showModal();
+}
+async function loadAgentInfo(issueIfNone = false) {
+  agentInfo = await api(`/api/agents/${enc(agentSid)}`);
+  if (!agentInfo.token && issueIfNone) agentInfo.token = (await api(`/api/agents/${enc(agentSid)}/token`, { method: "POST", body: "{}" })).token;
+  renderAgent();
+}
+function renderAgent() {
+  const s = (data || []).find(x => x.id === agentSid);
+  if (!s || !agentInfo) return;
+  document.querySelectorAll("[data-agent-kind]").forEach(b => b.classList.toggle("on", b.dataset.agentKind === agentKind));
+  const base = $("agentUrl").value.trim().replace(/\/+$/, "");
+  $("agentScript").value = window.buildAgentInstaller(s.name, s.techs, agentKind, `${base}/api/agent/report`, agentInfo.token);
+  const localOnly = ["127.0.0.1", "localhost", "::1"].includes(String(agentInfo.listenHost));
+  let urlHost = ""; try { urlHost = new URL(base).hostname; } catch {}
+  const warn = [];
+  if (localOnly) warn.push(`지금 Security Watch는 이 PC 안에서만 접속을 받습니다. 다른 서버에서 보고를 받으려면 <code>.env</code>에 <code>HOST=0.0.0.0</code>을 넣고 다시 실행해 주세요. (방화벽에서 ${esc(agentInfo.port)} 포트 허용 필요)`);
+  if (["127.0.0.1", "localhost"].includes(urlHost)) warn.push("주소가 이 PC 자신(127.0.0.1)입니다. 다른 서버에 설치할 때는 이 PC의 IP 주소로 바꿔 주세요. (이 PC에 설치하는 경우는 그대로 두면 됩니다)");
+  $("agentHostWarn").hidden = !warn.length;
+  $("agentHostWarn").innerHTML = warn.map(w => `<div>⚠ ${w}</div>`).join("");
+  const r = agentInfo.lastReport;
+  $("agentStatus").innerHTML = !agentInfo.lastReportAt
+    ? `<p class="muted">아직 보고가 없습니다. 위 스크립트를 이 서버에서 한 번 실행하면 바로 첫 보고가 들어옵니다.</p>`
+    : `<p><b>마지막 보고</b> ${esc(fmtDateTime(agentInfo.lastReportAt))}${r?.from ? ` <span class="muted">(${esc(r.from)})</span>` : ""} · 기술 ${r?.techs ?? 0}개 확인</p>
+       ${r?.applied?.length ? `<p>바뀐 버전: ${r.applied.map(a => `<span class="vflow">${esc(a.name)} ${esc(a.from || "-")} <i>→</i> <b>${esc(a.to)}</b></span>`).join(" ")}</p>` : `<p class="muted">바뀐 버전 없음</p>`}
+       ${r?.failed?.length ? `<p class="muted">버전을 찾지 못함(명령 실패): ${esc(r.failed.map(f => f.name).join(", "))}</p>` : ""}
+       ${r?.missing?.length ? `<p class="muted">자동 점검 명령이 없는 기술(직접 입력): ${esc(r.missing.join(", "))}</p>` : ""}`;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-agent]");
+  if (b) { openAgent(Number(b.dataset.agent)).catch(err => alert("자동 보고 설정을 열지 못했습니다: " + err.message)); return; }
+  const k = e.target.closest("[data-agent-kind]");
+  if (k) { agentKind = k.dataset.agentKind; localStorage.setItem("sw.agentKind", agentKind); renderAgent(); }
+});
+$("agentUrl").addEventListener("input", () => { localStorage.setItem("sw.agentUrl", $("agentUrl").value.trim()); renderAgent(); });
+$("agentCopy").addEventListener("click", () => copy($("agentScript").value, "설치 스크립트를 복사했습니다. 이 서버에서 관리자 권한으로 실행해 주세요."));
+$("agentClose").addEventListener("click", () => $("agentModal").close());
+$("agentRefresh").addEventListener("click", () => loadAgentInfo().then(() => loadSystems()).catch(err => alert(err.message)));
+$("agentReissue").addEventListener("click", async () => {
+  if (!confirm("토큰을 재발급하면 이미 설치한 스크립트는 더 이상 보고할 수 없습니다. 계속할까요?")) return;
+  agentInfo.token = (await api(`/api/agents/${enc(agentSid)}/token`, { method: "POST", body: "{}" })).token;
+  renderAgent(); note("새 토큰을 발급했습니다. 설치 스크립트를 다시 실행해 주세요.");
+});
+
 /* ───────── 버전 대장 ───────── */
-const VLOG_SRC = { manual: "직접 입력", collect: "자동 수집", import: "일괄 등록", update: "업데이트 완료", undo: "업데이트 취소" };
+const VLOG_SRC = { manual: "직접 입력", collect: "자동 수집", agent: "자동 보고", import: "일괄 등록", update: "업데이트 완료", undo: "업데이트 취소" };
 let ledgerSort = { key: "system", dir: 1 };
 const ledgerOpen = new Set();
 function ledgerRows() {
@@ -750,6 +816,7 @@ function renderSystems() {
         <span class="arrow">▸</span><strong>${esc(s.name || "(이름 없음)")}</strong>
         <span class="muted">기술 ${s.techs.length}개</span>
         ${cnt ? `<span class="badge warn">이슈 ${cnt}</span>` : `<span class="badge good">정상</span>`}
+        ${agentBadge(s.id)}
         ${isOpen ? "" : `<span class="sys-chips">${s.techs.filter(t => String(t.name || "").trim()).map(t => {
           const tg = effTarget(t);
           const fmt = verWarn(t) && !verWarn(t).startsWith("끝자리");
@@ -763,6 +830,7 @@ function renderSystems() {
           <label>시스템 이름</label>
           <input data-s="${si}" data-f="name" value="${esc(s.name)}" placeholder="예: 클라우드 운영 서버" data-tip="시스템(서버/클라우드/장비) 이름">
           <span class="spacer"></span>
+          <button class="secondary" data-agent="${si}" data-tip="서버에 보고 스크립트를 설치해 매일 버전을 자동으로 받습니다.">매일 자동 보고</button>
           <button class="secondary" data-vercollect="${si}" data-tip="이 시스템에서 스크립트를 한 번 실행해 모든 기술의 현재 버전을 한꺼번에 채웁니다.">버전 자동 수집</button>
           <button class="ghost danger" data-delsys="${si}" data-tip="이 시스템과 하위 기술을 모두 삭제합니다. (저장 시 반영)">시스템 삭제</button>
         </div>

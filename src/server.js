@@ -6,13 +6,15 @@ import path from "node:path";
 import sea from "node:sea";
 import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta } from "./db.js";
 import { matchTechnologies, techMatches, keywords } from "./matcher.js";
-import { getSystems, saveSystems, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate } from "./systems.js";
+import { getSystems, saveSystems, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
 import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
 import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
+import { getAgents, getAgent, issueToken, systemIdByToken, recordReport, parseAgentReport, pruneAgents } from "./agents.js";
+import "../public/version-guide.js"; // globalThis.pickVersion / versionGuideFor (화면과 같은 버전 변환 규칙)
 
 const app = express();
 const port = Number(process.env.PORT || 3080);
@@ -110,6 +112,7 @@ function syncPostStatus(postIds, actionDate, restore = {}) {
 // 시스템 > 기술 목록 + 기술별 이슈(업데이트 필요, 미처리 관련 공지) + 최근 처리 내역
 function overview() {
   const allPosts = listPosts({ limit: 0 });
+  const agents = getAgents();
   const matched = allPosts.filter(p => p.relevance === "matched");
   const byId = new Map(matched.map(p => [p.id, p]));
   return getSystems().map(s => {
@@ -141,7 +144,9 @@ function overview() {
         issue: update || related.length > 0
       };
     });
-    return { ...s, techs, issueCount: techs.filter(t => t.issue).length };
+    const ag = agents[s.id];
+    const agent = ag ? { enabled: !!ag.token, lastReportAt: ag.lastReportAt || "", lastReport: ag.lastReport || null } : null;
+    return { ...s, techs, agent, issueCount: techs.filter(t => t.issue).length };
   });
 }
 
@@ -156,7 +161,10 @@ function hostnameOf(hostHeader = "") {
   if (h.startsWith("[")) return h.slice(0, h.indexOf("]") + 1);
   return h.replace(/:\d+$/, "");
 }
+// 자동 보고 에이전트는 다른 서버에서 이 PC의 IP 주소로 보내므로 Host 검사 대신 토큰으로 확인
+const AGENT_PATH = "/api/agent/report";
 app.use((req, res, next) => {
+  if (req.path === AGENT_PATH && req.method === "POST") return next();
   if (!allowedHostnames.has(hostnameOf(req.headers.host))) {
     return res.status(403).json({ error: "허용되지 않은 Host 헤더입니다." });
   }
@@ -379,7 +387,8 @@ app.get("/api/version-guide", (req, res) => {
 app.put("/api/systems", (req, res) => {
   try {
     const before = techNames(getSystems());
-    saveSystems(req.body);
+    const saved = saveSystems(req.body);
+    pruneAgents(saved.map(s => s.id));
     recompute();
     const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
     syncPostStatus(openMatchedIds);
@@ -399,6 +408,36 @@ app.put("/api/systems", (req, res) => {
   }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
+// 버전 자동 보고 (각 서버의 에이전트 → 이 PC)
+app.post(AGENT_PATH, express.text({ type: () => true, limit: "64kb" }), (req, res) => {
+  const sid = systemIdByToken(req.headers["x-sw-token"]);
+  if (!sid) return res.status(401).json({ error: "토큰이 올바르지 않습니다. Security Watch에서 설치 스크립트를 다시 받아 주세요." });
+  const sys = getSystems().find(s => s.id === sid);
+  if (!sys) return res.status(404).json({ error: "시스템이 삭제되었습니다." });
+  try {
+    const rows = parseAgentReport(typeof req.body === "string" ? req.body : "", sys.techs || [], globalThis);
+    const applied = applyReportedVersions(sid, rows.filter(r => r.to).map(r => ({ techId: r.techId, to: r.to })), "agent");
+    const failed = rows.filter(r => !r.to).map(r => ({ name: r.name, raw: r.raw }));
+    const reported = new Set(rows.map(r => r.techId));
+    const missing = (sys.techs || []).filter(t => !reported.has(t.id)).map(t => t.name);
+    recordReport(sid, { from: req.ip || "", techs: rows.length, applied, failed, missing });
+    if (applied.length) {
+      recompute();
+      syncPostStatus(listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id));
+    }
+    console.log(`[AGENT] ${sys.name}: 보고 ${rows.length}건, 변경 ${applied.length}건 (${req.ip || "?"})`);
+    res.json({ ok: true, system: sys.name, reported: rows.length, changed: applied.map(a => `${a.name} ${a.from || "-"} -> ${a.to}`), failed: failed.map(f => f.name) });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.get("/api/agents/:sid", (req, res) => {
+  const a = getAgent(req.params.sid);
+  res.json({ token: a?.token || "", lastReportAt: a?.lastReportAt || "", lastReport: a?.lastReport || null, listenHost: host, port });
+});
+app.post("/api/agents/:sid/token", (req, res) => {
+  if (!getSystems().some(s => s.id === req.params.sid)) return res.status(404).json({ error: "먼저 시스템을 저장해 주세요." });
+  res.json({ token: issueToken(req.params.sid) });
+});
+
 function techOf(sid, tid) {
   const tech = getSystems().find(s => s.id === sid)?.techs?.find(t => t.id === tid);
   if (!tech) throw new Error("기술을 찾을 수 없습니다.");

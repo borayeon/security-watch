@@ -268,6 +268,29 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <button type="button" id="verApply" class="done" disabled>버전 적용</button>
     </div>
   </dialog>
+  <dialog id="agentModal" class="modal wide">
+    <div class="modal-head">
+      <h3>매일 자동 보고 · <span id="agentSysName"></span></h3>
+      <button type="button" id="agentClose" class="ghost small">닫기 ×</button>
+    </div>
+    <p class="muted">이 서버에 작은 보고 스크립트를 한 번 설치하면, 매일 09:00에 현재 버전을 Security Watch로 보내 버전 대장이 늘 최신으로 유지됩니다. 바뀐 버전은 이력에 <b>자동 보고</b>로 남습니다.</p>
+    <label class="cfg-lbl" for="agentUrl">이 서버에서 접속할 Security Watch 주소</label>
+    <input id="agentUrl" spellcheck="false" placeholder="http://192.168.0.10:3080">
+    <div id="agentHostWarn" class="agent-warn" hidden></div>
+    <div class="ver-tabs" role="tablist">
+      <button type="button" class="ver-tab" data-agent-kind="ps">Windows (관리자 PowerShell)</button>
+      <button type="button" class="ver-tab" data-agent-kind="sh">Linux (sudo)</button>
+      <span class="spacer"></span>
+      <button type="button" id="agentCopy" class="secondary small">설치 스크립트 복사</button>
+    </div>
+    <textarea id="agentScript" rows="9" readonly spellcheck="false"></textarea>
+    <div id="agentStatus" class="agent-status"></div>
+    <div class="modal-btns">
+      <button type="button" id="agentReissue" class="ghost" data-tip="새 토큰을 발급합니다. 이미 설치한 스크립트는 보고가 거부되므로 다시 설치해야 합니다.">토큰 재발급</button>
+      <span class="spacer"></span>
+      <button type="button" id="agentRefresh" class="secondary">보고 상태 새로고침</button>
+    </div>
+  </dialog>
   <dialog id="clModal" class="modal wide">
     <div class="modal-head">
       <h3>패치노트</h3>

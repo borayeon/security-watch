@@ -1143,3 +1143,13 @@ tr.ledger-hist ol { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 table.ledger td, table.ledger .state { white-space: nowrap; }
 table.ledger td:first-child a { color: inherit; }
 #ledgerSearch { min-width: 260px; }
+
+/* 매일 자동 보고 */
+.badge.agent-ok { background: #dcfce7; color: #166534; }
+.badge.agent-wait { background: #f1f5f9; color: #475569; }
+.badge.agent-stale { background: #fee2e2; color: #b91c1c; }
+#agentUrl { width: 100%; font-family: Consolas, monospace; margin-bottom: 8px; }
+#agentScript { width: 100%; font-family: Consolas, monospace; font-size: 12px; }
+.agent-warn { background: #fff7ed; color: #9a3412; border-radius: 8px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 8px; display: grid; gap: 4px; }
+.agent-status { font-size: 13px; margin-top: 8px; }
+.agent-status p { margin: 4px 0; }

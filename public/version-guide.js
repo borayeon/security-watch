@@ -2,8 +2,10 @@
 // key: 소문자 기술명 또는 그 일부. cmd: 확인 방법, ex: 입력 예, note: 주의할 점
 // ps/sh: 버전 점검 스크립트(PowerShell/Bash)에 넣을 명령, pick: 결과에서 버전을 뽑는 정규식(첫 번째 잡힌 그룹)
 // parts: 이 자리 수까지만 사용, inApp: 앱 폴더에서 실행해야 하는 명령
+// 브라우저(window)와 서버(Node, 자동 보고 처리) 양쪽에서 같은 규칙을 씀
+(function (root) {
 const WIN_BUILD = "$r = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'; \"$($r.CurrentBuild).$($r.UBR)\"";
-window.VERSION_GUIDES = [
+root.VERSION_GUIDES = [
   { keys: ["node.js", "nodejs", "node"], cmd: "node -v", ps: "node -v", sh: "node -v", ex: "22.13.0", note: "앞의 v는 빼고 세 자리 모두 입력" },
   { keys: ["express"], cmd: "npm ls express", ps: "npm ls express --depth=0", sh: "npm ls express --depth=0", pick: "express@([\\d.]+)", inApp: true, ex: "5.1.0" },
   { keys: ["nodemailer"], cmd: "npm ls nodemailer", ps: "npm ls nodemailer --depth=0", sh: "npm ls nodemailer --depth=0", pick: "nodemailer@([\\d.]+)", inApp: true, ex: "6.9.16" },
@@ -40,11 +42,11 @@ window.VERSION_GUIDES = [
 ];
 
 // 기술명에 맞는 안내 (가장 구체적인 키 우선)
-window.versionGuideFor = function (name) {
+root.versionGuideFor = function (name) {
   const low = String(name || "").trim().toLowerCase();
   if (!low) return null;
   let best = null, bestLen = 0;
-  for (const g of window.VERSION_GUIDES) {
+  for (const g of root.VERSION_GUIDES) {
     for (const k of g.keys) {
       const re = new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`);
       if (re.test(low) && k.length > bestLen) { best = g; bestLen = k.length; }
@@ -54,7 +56,7 @@ window.versionGuideFor = function (name) {
 };
 
 // 점검 스크립트 결과(한 줄)에서 KISA 비교용 버전 뽑기
-window.pickVersion = function (guide, raw) {
+root.pickVersion = function (guide, raw) {
   let txt = String(raw || "").replace(/(\d)_(\d)/g, "$1.$2"); // Java 1.8.0_431 → 1.8.0.431
   let m = null;
   for (const re of [].concat(guide?.pick || [])) {
@@ -71,7 +73,7 @@ window.pickVersion = function (guide, raw) {
 };
 
 // 시스템의 기술 목록으로 버전 점검 스크립트 만들기 (kind: "ps" | "sh")
-window.buildVersionScript = function (sysName, techs, kind) {
+root.buildVersionScript = function (sysName, techs, kind) {
   const q = (v) => kind === "ps" ? `'${String(v).replace(/'/g, "''")}'` : `'${String(v).replace(/'/g, `'\\''`)}'`;
   const lines = kind === "ps"
     ? [`# Security Watch 버전 점검: ${sysName}`, "# 이 서버의 PowerShell에서 실행한 뒤, 출력된 SW| 줄을 전부 복사해 붙여넣으세요.",
@@ -82,7 +84,7 @@ window.buildVersionScript = function (sysName, techs, kind) {
   for (const t of techs) {
     const name = String(t.name || "").trim();
     if (!name) continue;
-    const g = window.versionGuideFor(name);
+    const g = root.versionGuideFor(name);
     const cmd = g?.[kind];
     if (!cmd) { manual.push(name); continue; }
     if (g.inApp) lines.push(`# ${name}: 앱 폴더(package.json이 있는 곳)에서 실행해야 합니다.`);
@@ -91,3 +93,51 @@ window.buildVersionScript = function (sysName, techs, kind) {
   if (manual.length) lines.push(`# 자동 점검 명령이 없어 직접 입력해야 하는 기술: ${manual.join(", ")}`);
   return { script: lines.join("\n"), manual };
 };
+
+// 매일 자동으로 버전을 보고하는 에이전트 설치 스크립트 (이 서버에서 관리자 권한으로 한 번 실행)
+root.buildAgentInstaller = function (sysName, techs, kind, url, token) {
+  const { script } = root.buildVersionScript(sysName, techs, kind);
+  const body = script.split("\n").filter(l => !l.startsWith("# Security Watch 버전 점검") && !l.includes("출력된 SW| 줄을"));
+  const fn = body.shift(); // SW / sw 함수 정의
+  if (kind === "ps") {
+    const agent = [
+      `# Security Watch 버전 자동 보고 에이전트: ${sysName}`,
+      `$SW_URL = '${url.replace(/'/g, "''")}'`,
+      `$SW_TOKEN = '${token}'`,
+      `$SW_APP_DIR = ''  # npm 패키지(Express 등)를 점검하려면 앱 폴더 경로를 적으세요`,
+      fn,
+      "if ($SW_APP_DIR) { Set-Location $SW_APP_DIR }",
+      "$out = @(", ...body, ") -join \"`n\"",
+      "Invoke-RestMethod -Uri $SW_URL -Method Post -Headers @{ 'X-SW-Token' = $SW_TOKEN } -ContentType 'text/plain; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($out)) -TimeoutSec 30"
+    ].join("\n");
+    return [
+      "# Security Watch 자동 보고 설치 (관리자 PowerShell에서 한 번 실행)",
+      "# 매일 09:00에 이 서버의 버전을 Security Watch로 보냅니다. 지금 한 번 바로 보냅니다.",
+      "$dir = \"$env:ProgramData\\SecurityWatch\"; New-Item -ItemType Directory -Force $dir | Out-Null",
+      "@'", agent, "'@ | Set-Content -Encoding UTF8 \"$dir\\sw-agent.ps1\"",
+      "schtasks /Create /F /SC DAILY /ST 09:00 /TN \"SecurityWatch Agent\" /RU SYSTEM /TR \"powershell.exe -NoProfile -ExecutionPolicy Bypass -File `\"$dir\\sw-agent.ps1`\"\" | Out-Null",
+      "& \"$dir\\sw-agent.ps1\""
+    ].join("\n");
+  }
+  const agent = [
+    "#!/bin/sh",
+    `# Security Watch 버전 자동 보고 에이전트: ${sysName}`,
+    `SW_URL='${url.replace(/'/g, "'\\''")}'`,
+    `SW_TOKEN='${token}'`,
+    "SW_APP_DIR=''  # npm 패키지(Express 등)를 점검하려면 앱 폴더 경로를 적으세요",
+    fn,
+    '[ -n "$SW_APP_DIR" ] && cd "$SW_APP_DIR"',
+    "OUT=$(", ...body, ")",
+    'curl -fsS -m 30 -X POST -H "X-SW-Token: $SW_TOKEN" -H "Content-Type: text/plain; charset=utf-8" --data-binary "$OUT" "$SW_URL"'
+  ].join("\n");
+  return [
+    "# Security Watch 자동 보고 설치 (sudo 권한으로 한 번 실행)",
+    "# 매일 09:00에 이 서버의 버전을 Security Watch로 보냅니다. 지금 한 번 바로 보냅니다.",
+    "sudo mkdir -p /opt/security-watch",
+    "sudo tee /opt/security-watch/sw-agent.sh >/dev/null <<'SWEOF'", agent, "SWEOF",
+    "sudo chmod 700 /opt/security-watch/sw-agent.sh",
+    "echo '0 9 * * * root /opt/security-watch/sw-agent.sh >/dev/null 2>&1' | sudo tee /etc/cron.d/security-watch >/dev/null",
+    "sudo /opt/security-watch/sw-agent.sh"
+  ].join("\n");
+};
+})(typeof window !== "undefined" ? window : globalThis);

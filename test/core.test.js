@@ -457,3 +457,31 @@ test("systems: 현재 버전 변경 이력 자동 기록 (버전 대장)", async
   const log = logVersionChange([{ at: new Date().toISOString(), from: "1.0", to: "1.1", source: "manual" }], "1.1", "1.0", "manual");
   assert.deepEqual(log, []);
 });
+
+test("versions: 계열별 'X 미만' 표는 다른 계열 행을 현재 버전에 적용하지 않음", async () => {
+  const { impactVerdict, autoTargetVersion } = await import("../src/versions.js");
+  const post = { id: "p-line", published_at: "2026-10-23", extracted_versions: [
+    { product: "Node.js", affected: "22.23.4 미만", fixed: "22.23.4 이상" },
+    { product: "Node.js", affected: "24.22.1 미만", fixed: "24.22.1 이상" },
+    { product: "Node.js", affected: "26.12.1 미만", fixed: "26.12.1 이상" }
+  ] };
+  const tech = (v) => ({ name: "Node.js", currentVersion: v });
+  assert.equal(impactVerdict(tech("22.24.0"), post).verdict, "safe");
+  assert.equal(impactVerdict(tech("22.13.0"), post).verdict, "vulnerable");
+  assert.equal(autoTargetVersion(tech("22.24.0"), [post])?.ver || "", "");
+  assert.equal(autoTargetVersion(tech("22.13.0"), [post])?.ver, "22.23.4");
+  // 계열이 하나뿐이면 'X 미만'은 그 아래 전체
+  assert.equal(impactVerdict(tech("1.20.0"), { extracted_versions: [{ product: "Node.js", affected: "1.30.6 이하", fixed: "1.30.7" }] }).verdict, "vulnerable");
+});
+
+test("agents: 자동 보고 토큰 확인과 보고 내용 변환", async () => {
+  await import("../public/version-guide.js");
+  const { issueToken, systemIdByToken, parseAgentReport } = await import("../src/agents.js");
+  const tok = issueToken("s-agent");
+  assert.equal(systemIdByToken(tok), "s-agent");
+  assert.equal(systemIdByToken(tok + "x"), null);
+  assert.equal(systemIdByToken(""), null);
+  const techs = [{ id: "a", name: "Node.js", currentVersion: "22.13.0" }, { id: "b", name: "Nginx" }, { id: "c", name: "Docker" }];
+  const rows = parseAgentReport("SW|Node.js|v22.24.0\r\nSW|nginx|nginx version: nginx/1.26.3\nSW|Docker|error during connect\nnoise", techs, globalThis);
+  assert.deepEqual(rows.map(r => [r.techId, r.to]), [["a", "22.24.0"], ["b", "1.26.3"], ["c", ""]]);
+});

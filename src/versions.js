@@ -105,6 +105,22 @@ export function inAffectedRange(cur, affected) {
   return true;
 }
 
+// 여러 행의 영향 범위 판정. 공지 표가 계열(메이저)별로 'X 미만'만 적어 둔 경우
+// (예: Node.js 22.23.4 미만 / 24.22.1 미만 / 26.12.1 미만) 다른 계열의 'X 미만' 행은 현재 버전에 적용하지 않음
+// → 22.24.0 사용 중일 때 '24.22.1 미만'을 근거로 취약하다고 하거나 24.x로 올리라고 하지 않음
+const UPPER_ONLY = /(미만|이하)/;
+function majorOf(txt) { const m = String(txt || "").match(/(\d+)(?:\.\d+)*/); return m ? Number(m[1]) : null; }
+export function rangesFor(cur, affectedList) {
+  const rs = affectedList.map(a => inAffectedRange(cur, a));
+  const majors = new Set(affectedList.flatMap(a => [...String(a || "").matchAll(/(\d+)(?:\.\d+)+/g)].map(m => Number(m[1]))));
+  if (majors.size < 2 || !cur?.length) return rs;
+  return rs.map((r, i) => {
+    const a = String(affectedList[i] || "");
+    const upperOnly = r === true && UPPER_ONLY.test(a) && !/(이상|초과|[~～])/.test(a);
+    return upperOnly && majorOf(a) !== cur[0] ? false : r;
+  });
+}
+
 // 공지 1건의 해결 버전 후보 중 현재 버전에 맞는 것
 function targetForPost(cur, candidates) {
   const pick = (list) => list.sort((a, b) => compareVersions(a.ver, b.ver))[0];
@@ -112,7 +128,8 @@ function targetForPost(cur, candidates) {
   if (!comparable.length) return null;
   // 영향 버전 범위가 적혀 있으면 현재 버전이 들어가는 행만 사용
   // (Node.js 22.x 사용 중인데 '26.0.0 이상 26.15.1 미만'만 있는 공지 → 26.15.1을 권하지 않음)
-  const ranged = comparable.map(c => ({ c, r: inAffectedRange(cur, c.affected) }));
+  const rs = rangesFor(cur, comparable.map(c => c.affected));
+  const ranged = comparable.map((c, i) => ({ c, r: rs[i] }));
   if (ranged.some(x => x.r === true)) comparable = ranged.filter(x => x.r === true).map(x => x.c);
   else if (ranged.every(x => x.r === false)) return { ver: "", post: "", patched: true };
   else comparable = ranged.filter(x => x.r !== false).map(x => x.c);
@@ -176,14 +193,15 @@ export function impactVerdict(tech, post) {
   const use = hits.length ? hits : (named.length ? [] : rows);
   if (!use.length) return { verdict: "unknown", reason: "공지에 이 제품의 영향 버전 정보가 없습니다. 원문을 확인해 주세요.", fixed: "" };
   const label = (v) => `${v.product ? v.product + " " : ""}${v.affected || ""}`.trim();
-  const inRange = use.find(v => inAffectedRange(cur, v.affected) === true);
+  const rs = rangesFor(cur, use.map(v => v.affected));
+  const inRange = use.find((v, i) => rs[i] === true);
   if (inRange) {
     return { verdict: "vulnerable", reason: `${curTxt}은(는) 영향 범위(${label(inRange)})에 포함됩니다.`, fixed: String(inRange.fixed || "") };
   }
   const t = autoTargetVersion(tech, [{ ...post, extracted_versions: use }]);
   if (t?.ver) return { verdict: "vulnerable", reason: `해결 버전 ${t.ver}보다 낮은 ${curTxt}을(를) 사용 중입니다.`, fixed: t.ver };
   if (t?.patched) return { verdict: "safe", reason: `${curTxt}은(는) 영향 범위 밖이거나 이미 해결 버전 이상입니다.`, fixed: "" };
-  if (use.every(v => inAffectedRange(cur, v.affected) === false)) {
+  if (rs.every(r => r === false)) {
     return { verdict: "safe", reason: `${curTxt}은(는) 공지의 영향 범위에 포함되지 않습니다.`, fixed: "" };
   }
   return { verdict: "unknown", reason: "공지의 버전 표기와 현재 버전을 비교할 수 없습니다. 원문을 확인해 주세요.", fixed: "" };

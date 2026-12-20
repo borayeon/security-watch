@@ -47,7 +47,7 @@ export function saveSystems(list) {
       if (t.updatedAt !== undefined && nextUpdated !== (prev.updatedAt || "") && history.length && nextUpdated) {
         history[history.length - 1].at = nextUpdated;
       }
-      const source = ["collect", "import"].includes(t.versionSource) ? t.versionSource : "manual";
+      const source = ["collect", "import", "agent"].includes(t.versionSource) ? t.versionSource : "manual";
       const versionLog = prev.id
         ? logVersionChange(prev.versionLog, prev.currentVersion, t.currentVersion, source)
         : logVersionChange([], "", t.currentVersion, source);
@@ -87,6 +87,24 @@ export function logVersionChange(log, from, to, source, at = new Date().toISOStr
     out.push({ at, from, to, source });
   }
   return out.slice(-VLOG_MAX);
+}
+
+// 자동 보고 에이전트가 보낸 버전 반영 (updates: [{ techId, to }])
+export function applyReportedVersions(systemId, updates, source = "agent") {
+  const list = getSystems();
+  const sys = list.find(s => s.id === systemId);
+  if (!sys) throw new Error("시스템을 찾을 수 없습니다.");
+  const applied = [];
+  for (const u of updates) {
+    const tech = sys.techs?.find(t => t.id === u.techId);
+    const to = str(u.to);
+    if (!tech || !to || to === str(tech.currentVersion)) continue;
+    tech.versionLog = logVersionChange(tech.versionLog, tech.currentVersion, to, source);
+    applied.push({ techId: tech.id, name: tech.name, from: str(tech.currentVersion), to });
+    tech.currentVersion = to;
+  }
+  if (applied.length) write(list);
+  return applied;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
