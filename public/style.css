@@ -719,6 +719,13 @@ main { max-width: 1140px; width: 100%; margin: 0 auto; padding: 24px 28px 44px; 
 .tgt b { font-family: Consolas, monospace; color: var(--warn); }
 .tgt.good { color: var(--good); font-weight: 600; }
 .tgt.muted { color: var(--muted); font-size: 12px; }
+.tgt.warn-fmt { color: var(--warn); font-size: 12px; font-weight: 600; cursor: help; }
+/* 현재 버전 입력 안내 (확인 방법 · KISA 표기 예 · 형식 경고) */
+.ver-hint { display: flex; flex-direction: column; gap: 2px; padding: 0 6px 6px; margin-top: -2px; font-size: 11.5px; color: var(--ink-2); line-height: 1.5; min-width: 680px; }
+.ver-hint code { font-family: Consolas, monospace; font-size: 11px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.ver-hint b { font-family: Consolas, monospace; font-weight: 600; color: var(--ink); cursor: help; }
+.ver-hint .ver-warn { color: var(--warn); font-weight: 600; }
+.ver-hint.warn { background: #fffbeb; border-radius: 6px; padding: 5px 8px; margin: 0 6px 6px; }
 .row-actions { display: flex; gap: 5px; align-items: center; justify-content: flex-end; }
 .row-actions .on { background: var(--blue-soft); color: #1d4ed8; }
 .sys-body > .secondary { margin-top: 10px; }

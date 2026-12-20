@@ -11,7 +11,7 @@ import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
-import { autoTargetVersion } from "./versions.js";
+import { autoTargetVersion, kisaVersionExamples } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
 
 const app = express();
@@ -109,7 +109,8 @@ function syncPostStatus(postIds, actionDate, restore = {}) {
 
 // 시스템 > 기술 목록 + 기술별 이슈(업데이트 필요, 미처리 관련 공지) + 최근 처리 내역
 function overview() {
-  const matched = listPosts({ relevance: "matched", limit: 0 });
+  const allPosts = listPosts({ limit: 0 });
+  const matched = allPosts.filter(p => p.relevance === "matched");
   const byId = new Map(matched.map(p => [p.id, p]));
   return getSystems().map(s => {
     const techs = (s.techs || []).map(t => {
@@ -135,7 +136,7 @@ function overview() {
         id, title: byId.get(id)?.title || "(삭제된 공지)", link: byId.get(id)?.link || "", ...a
       }));
       return {
-        ...t, ...target, keywords: keywords(t), needsUpdate: update, posts: related, maxSeverity, maxSeverityScore, handled,
+        ...t, ...target, keywords: keywords(t), versionGuide: kisaVersionExamples(t, allPosts), needsUpdate: update, posts: related, maxSeverity, maxSeverityScore, handled,
         issue: update || related.length > 0
       };
     });
@@ -194,6 +195,7 @@ if (isSea()) {
     ["/", { key: "public/index.html", type: "text/html; charset=utf-8" }],
     ["/index.html", { key: "public/index.html", type: "text/html; charset=utf-8" }],
     ["/app.js", { key: "public/app.js", type: "application/javascript; charset=utf-8" }],
+    ["/version-guide.js", { key: "public/version-guide.js", type: "application/javascript; charset=utf-8" }],
     ["/style.css", { key: "public/style.css", type: "text/css; charset=utf-8" }]
   ]);
   app.get(["/", "/index.html", "/app.js", "/style.css"], (req, res, next) => {
@@ -319,6 +321,12 @@ app.patch("/api/posts/:id/status", (req, res) => {
 });
 
 app.get("/api/systems", (_req, res) => res.json(overview()));
+// 시스템 관리에서 새로 입력한 기술: KISA 공지에 적힌 해결 버전 형식 (현재 버전 입력 안내용)
+app.get("/api/version-guide", (req, res) => {
+  const name = String(req.query.name || "").trim().slice(0, 80);
+  if (!name) return res.json({ examples: [], kind: "", parts: 0 });
+  res.json(kisaVersionExamples({ name, aliases: [] }, listPosts({ limit: 0 })));
+});
 app.put("/api/systems", (req, res) => {
   try {
     const before = techNames(getSystems());

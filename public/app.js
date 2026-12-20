@@ -242,6 +242,8 @@ function actionOf(t) {
     return { kind: "update", label: "업데이트 필요", text: `<span class="vflow">${esc(cur || "버전 미입력")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span>${src}` };
   }
   if (!cur) return { kind: "nover", label: "버전 입력 필요", text: `<span class="act-verb">현재 버전을 입력하면 업데이트 대상인지 자동으로 판단합니다.</span>` };
+  const fmt = verWarn(t);
+  if (fmt && !fmt.startsWith("끝자리")) return { kind: "nover", label: "버전 형식 확인", text: `<span class="vflow">${esc(cur)}</span><span class="act-verb">${esc(fmt)} 시스템 관리에서 현재 버전을 고쳐 주세요.</span>` };
   if (t.patched) return { kind: "patched", label: "이미 해결됨", text: `<span class="vflow ok">${esc(cur)}</span><span class="act-verb">해결 버전 이상을 사용 중입니다. 확인만 하면 됩니다.</span>` };
   return { kind: "check", label: "영향 확인", text: `<span class="vflow">${esc(cur)}</span><span class="act-verb">공지에 해결 버전 정보가 없습니다. 원문을 보고 처리해 주세요.</span>` };
 }
@@ -472,6 +474,69 @@ function renderNewBanner(newIds = getNewIds()) {
 }
 
 /* ───────── 시스템 탭 ───────── */
+// 현재 버전 입력 안내: 확인 방법 + KISA 공지 표기 예 + 형식이 안 맞을 때 경고
+const kisaGuideCache = new Map(); // 기술명(소문자) → KISA 해결 버전 표기 { examples, kind, parts }
+let kisaGuideTimer;
+function kisaGuideOf(t) {
+  const key = String(t.name || "").trim().toLowerCase();
+  if (!key) return null;
+  const saved = data.flatMap(s => s.techs).find(x => x.id === t.id);
+  if (saved?.versionGuide && String(saved.name || "").trim().toLowerCase() === key) return saved.versionGuide;
+  if (kisaGuideCache.has(key)) return kisaGuideCache.get(key);
+  return null;
+}
+async function fetchKisaGuide(name) {
+  const key = String(name || "").trim().toLowerCase();
+  if (!key || kisaGuideCache.has(key)) return;
+  try { kisaGuideCache.set(key, await api(`/api/version-guide?name=${enc(name.trim())}`)); }
+  catch { kisaGuideCache.set(key, { examples: [], kind: "", parts: 0 }); }
+}
+const verKind = (v) => {
+  const m = String(v || "").match(/\d+(?:\.\d+)*/);
+  if (!m) return "";
+  const a = m[0].split(".").map(Number);
+  if (a.length === 1 && a[0] >= 1990 && a[0] <= 2099) return "year";
+  return a[0] >= 1000 ? "build" : "version";
+};
+const verParts = (v) => (String(v || "").match(/\d+(?:\.\d+)*/)?.[0].split(".").length) || 0;
+const KIND_LABEL = { year: "연도", build: "OS 빌드 번호", version: "버전 번호" };
+// 입력한 현재 버전이 KISA 해결 버전과 비교 가능한지: 문제가 있으면 안내 문구, 없으면 ""
+function verWarn(t) {
+  const cur = String(t.currentVersion || "").trim();
+  if (!cur) return "";
+  const g = window.versionGuideFor?.(t.name);
+  const k = kisaGuideOf(t);
+  const ex = k?.examples?.[0]?.ver || g?.ex || "";
+  const want = k?.kind || verKind(g?.ex);
+  const have = verKind(cur);
+  if (!have) return `숫자 버전이 없어 KISA 공지와 비교할 수 없습니다.${ex ? ` 예: ${ex}` : ""}`;
+  if (want && have !== want) {
+    return `KISA 공지는 ${KIND_LABEL[want]}(예: ${ex})로 표기합니다. ${KIND_LABEL[have]}로는 업데이트할 버전을 자동 계산할 수 없습니다.`;
+  }
+  const parts = k?.kind === have && k.parts ? k.parts : (g?.ex && verKind(g.ex) === have ? verParts(g.ex) : 0);
+  if (have === "version" && parts && verParts(cur) < parts) {
+    return `끝자리까지 입력해야 정확히 비교됩니다. (${k?.examples?.length ? "KISA 표기 " : ""}예: ${ex})`;
+  }
+  return "";
+}
+function verHintHtml(t) {
+  if (!String(t.name || "").trim()) return "";
+  const g = window.versionGuideFor?.(t.name);
+  const k = kisaGuideOf(t);
+  const warn = verWarn(t);
+  const bits = [];
+  if (g?.cmd) bits.push(`확인: <code>${esc(g.cmd)}</code>`);
+  if (k?.examples?.length) bits.push(`KISA 표기: ${k.examples.map(e => `<b data-tip="${esc(`${e.product} · ${e.date} 공지`)}">${esc(e.ver)}</b>`).join(", ")}`);
+  else if (g?.ex) bits.push(`입력 예: <b>${esc(g.ex)}</b> <span class="muted">(KISA 공지에 아직 표기 없음)</span>`);
+  else bits.push(`<span class="muted">KISA 공지에 이 기술의 버전 표기가 아직 없습니다. 제품이 알려 주는 버전 전체(예: 1.2.3)를 입력하세요.</span>`);
+  if (g?.note) bits.push(`<span class="muted">${esc(g.note)}</span>`);
+  return `<div class="ver-hint${warn ? " warn" : ""}">${warn ? `<span class="ver-warn">⚠ ${esc(warn)}</span>` : ""}<span>${bits.join(" · ")}</span></div>`;
+}
+const verPlaceholder = (t) => {
+  const ex = kisaGuideOf(t)?.examples?.[0]?.ver || window.versionGuideFor?.(t.name)?.ex;
+  return ex ? `예: ${ex}` : "예: 1.2.3";
+};
+
 function targetCell(t) {
   const target = effTarget(t);
   if (target) {
@@ -480,6 +545,7 @@ function targetCell(t) {
   }
   if (t.patched) return `<span class="tgt good" data-tip="관련 KISA 공지의 해결 버전 이상을 사용 중입니다.">✓ 해결 버전 사용 중</span>`;
   if (!String(t.currentVersion || "").trim()) return `<span class="tgt muted" data-tip="현재 버전을 입력하면 관련 공지의 해결 버전과 비교해 자동으로 계산합니다.">현재 버전 입력 필요</span>`;
+  if (verWarn(t) && !verWarn(t).startsWith("끝자리")) return `<span class="tgt warn-fmt" data-tip="${esc(verWarn(t))}">⚠ 버전 형식 확인</span>`;
   return `<span class="tgt muted" data-tip="관련 공지가 없거나 공지에 해결 버전 정보가 없습니다.">해결 버전 정보 없음</span>`;
 }
 function autoKeywordsOf(t) {
@@ -536,7 +602,7 @@ function renderSystems() {
           return `<div class="tech ${isIssue(t) ? "issue-row" : ""}">
           <div class="trow">
             <input data-s="${si}" data-t="${ti}" data-f="name" value="${esc(t.name)}" autocomplete="off" placeholder="예: PostgreSQL (입력 시 KISA 추천)">
-            <input data-s="${si}" data-t="${ti}" data-f="currentVersion" value="${esc(t.currentVersion)}" placeholder="예: 16.4">
+            <input data-s="${si}" data-t="${ti}" data-f="currentVersion" value="${esc(t.currentVersion)}" placeholder="${esc(verPlaceholder(t))}" data-tip="KISA 공지의 해결 버전과 같은 형식으로 입력하세요. 아래 안내 참고">
             <span class="tgt-cell">${targetCell(t)}</span>
             <span class="row-actions">
               <button class="done small" data-done="${esc(s.id)}|${esc(t.id)}" ${needs(t) ? "" : "hidden"} data-tip="업데이트를 마쳤으면 누르세요. 현재 버전이 ${esc(target || "업데이트할 버전")}(으)로 갱신됩니다.">완료</button>
@@ -545,6 +611,7 @@ function renderSystems() {
               <button class="ghost danger small" data-deltech="${si}|${ti}" data-tip="이 기술 삭제 (저장 시 반영)">삭제</button>
             </span>
           </div>
+          <div class="ver-hint-slot">${verHintHtml(t)}</div>
           ${adv ? `<div class="tadv">
             <label>추가 검색 키워드
               <input data-s="${si}" data-t="${ti}" data-f="aliases" value="${esc((t.aliases || []).join(", "))}" placeholder="쉼표로 구분 (보통은 비워두세요)">
@@ -592,6 +659,8 @@ document.addEventListener("input", (e) => {
     row.classList.toggle("issue-row", needs(obj));
     const cell = row.querySelector(".tgt-cell");
     if (cell) cell.innerHTML = targetCell(obj);
+    const slot = row.querySelector(".ver-hint-slot");
+    if (slot) slot.innerHTML = verHintHtml(obj);
     const postCount = new Map(data.flatMap(x => x.techs).map(t => [t.id, t.posts.length]));
     const cnt = s.techs.filter(t => needs(t) || (postCount.get(t.id) || 0) > 0).length;
     const badge = el.closest(".sys")?.querySelector(".sys-head .badge");
@@ -895,8 +964,25 @@ document.addEventListener("input", (e) => {
   if (el.matches?.('input[data-s][data-t][data-f="name"]')) {
     clearTimeout(sugInputTimer);
     sugInputTimer = setTimeout(() => openSuggest(el), 120);
+    clearTimeout(kisaGuideTimer);
+    kisaGuideTimer = setTimeout(() => refreshVerHint(el), 400);
   }
 });
+// 기술명이 바뀌면 그 기술의 KISA 버전 표기를 가져와 입력 안내를 다시 그림
+async function refreshVerHint(el) {
+  const t = edit[Number(el.dataset.s)]?.techs[Number(el.dataset.t)];
+  if (!t) return;
+  await fetchKisaGuide(t.name);
+  const row = el.closest(".tech");
+  if (!row || !row.isConnected) return;
+  const slot = row.querySelector(".ver-hint-slot");
+  if (slot) slot.innerHTML = verHintHtml(t);
+  const ver = row.querySelector('[data-f="currentVersion"]');
+  if (ver) ver.placeholder = verPlaceholder(t);
+  const cell = row.querySelector(".tgt-cell");
+  if (cell) cell.innerHTML = targetCell(t);
+}
+
 document.addEventListener("keydown", (e) => {
   if (sugBox.hidden || !sugItems.length) return;
   if (e.key === "ArrowDown") { e.preventDefault(); sugIdx = (sugIdx + 1) % sugItems.length; renderSuggest(); sugBox.querySelector(".sug-item.active")?.scrollIntoView({ block: "nearest" }); }

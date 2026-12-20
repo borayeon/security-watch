@@ -404,3 +404,20 @@ test("versions: 영향 버전 범위 밖의 공지는 다른 계열 버전을 �
   assert.equal(autoTargetVersion({ name: "Node.js", currentVersion: "22.13.0" }, [only26]).patched, true);
   assert.equal(autoTargetVersion({ name: "Node.js", currentVersion: "26.15.0" }, [only26, multi]).ver, "26.15.1");
 });
+
+test("versions: KISA 공지의 해결 버전 표기 형식 (현재 버전 입력 안내)", async () => {
+  const { kisaVersionExamples, versionKind } = await import("../src/versions.js");
+  const posts = [
+    { published_at: "2026-12-10", extracted_versions: [{ product: "Node.js", affected: "22.24.0 미만", fixed: "22.24.0 이상" }] },
+    { published_at: "2026-11-19", extracted_versions: [{ product: "NGINX Open Source", fixed: "1.30.7" }, { product: "NGINX Plus", fixed: "37.3.0.1" }] },
+    { published_at: "2026-11-01", extracted_versions: [{ product: "Microsoft IIS (Windows Server 2019)", fixed: "17763.9625" }] }
+  ];
+  assert.deepEqual(kisaVersionExamples({ name: "Node.js" }, posts).examples.map(e => e.ver), ["22.24.0"]);
+  const ngx = kisaVersionExamples({ name: "Nginx" }, posts);
+  assert.equal(ngx.kind, "version");
+  assert.equal(ngx.parts, 3);
+  assert.equal(kisaVersionExamples({ name: "Windows Server" }, posts).kind, "build");
+  assert.equal(kisaVersionExamples({ name: "Python" }, posts).kind, "");
+  assert.equal(versionKind("2022"), "year");
+  assert.equal(versionKind("20348.2849"), "build");
+});

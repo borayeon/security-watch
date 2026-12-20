@@ -126,3 +126,37 @@ function targetForPost(cur, candidates) {
   if (!higher.length) return { ver: "", post: "", patched: true };
   return pick(higher);
 }
+
+// KISA 공지 표에 이 기술의 해결 버전이 어떤 형식으로 적혀 있는지 (현재 버전 입력 안내용)
+// posts: 최신순 공지 목록. 반환: { examples: [{ ver, product, date }], kind, parts }
+//  kind: "year"(연도) | "build"(OS 빌드 번호, 예: 20348.4294) | "version"(일반 버전) | ""(정보 없음)
+//  parts: 일반 버전의 최소 자리 수 (예: 22.24.0 → 3)
+export function versionKind(v) {
+  const a = Array.isArray(v) ? v : parseVersion(v);
+  if (!a?.length) return "";
+  if (isYearVersion(a)) return "year";
+  return a[0] >= 1000 ? "build" : "version";
+}
+export function kisaVersionExamples(tech, posts = [], max = 4) {
+  const seen = new Set();
+  const examples = [];
+  for (const p of posts) {
+    for (const v of p.extracted_versions || []) {
+      if (!String(v.product || "").trim() || !techMatches(String(v.product).toLowerCase(), tech)) continue;
+      for (const ver of versionsIn(v.fixed)) {
+        if (seen.has(ver)) continue;
+        seen.add(ver);
+        examples.push({ ver, product: String(v.product).trim(), date: String(p.published_at || "").slice(0, 10) });
+      }
+    }
+    if (examples.length >= max * 3) break;
+  }
+  const kinds = examples.map(e => versionKind(e.ver)).filter(Boolean);
+  const count = (k) => kinds.filter(x => x === k).length;
+  const kind = ["version", "build", "year"].sort((a, b) => count(b) - count(a))[0];
+  const main = examples.filter(e => versionKind(e.ver) === kind);
+  const lens = main.map(e => parseVersion(e.ver).length);
+  // 제품 계열마다 자리 수가 다를 수 있어(NGINX 1.30.7 / NGINX Plus 37.3.0.1) 가장 짧은 자리 수를 기준으로 안내
+  const parts = lens.length ? Math.min(...lens) : 0;
+  return { examples: main.slice(0, max), kind: kinds.length ? kind : "", parts };
+}

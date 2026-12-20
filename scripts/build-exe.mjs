@@ -43,6 +43,7 @@ const seaConfig = {
     "systems.example.json": path.join(root, "config", "systems.example.json"),
     "public/index.html": path.join(root, "public", "index.html"),
     "public/app.js": path.join(root, "public", "app.js"),
+    "public/version-guide.js": path.join(root, "public", "version-guide.js"),
     "public/style.css": path.join(root, "public", "style.css")
   }
 };
