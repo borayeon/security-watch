@@ -195,7 +195,7 @@ function setDirty(v, delay = 1500) {
   editSeq++;
   setSaveState("pending");
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => saveAll(true).catch(() => {}), delay);
+  if (delay !== null) saveTimer = setTimeout(() => saveAll(true).catch(() => {}), delay);
 }
 // 포커스와 커서 위치를 지키면서 시스템 목록 다시 그리기
 function renderSystemsKeepFocus() {
@@ -704,7 +704,8 @@ document.addEventListener("input", (e) => {
   const obj = isTech ? s.techs[Number(el.dataset.t)] : s;
   const f = el.dataset.f;
   obj[f] = f === "aliases" ? el.value.split(",").map(x => x.trim()).filter(Boolean) : el.value;
-  setDirty(true, 2500);
+  // 기술 이름은 입력을 마치고 칸을 벗어날 때 저장 (입력 중인 이름으로 공지를 검색하지 않도록)
+  setDirty(true, isTech && f === "name" ? null : 2500);
   if (isTech && (f === "currentVersion" || f === "targetVersion")) {
     const row = el.closest(".tech");
     const doneBtn = row.querySelector("[data-done]");
@@ -1641,7 +1642,7 @@ async function loadPosts() {
   try {
     [all, unmatched] = await Promise.all([
       api("/api/posts?" + params),
-      rel === "matched" ? api("/api/posts?relevance=unmatched&status=all&severity=all") : Promise.resolve([])
+      rel === "matched" ? api("/api/posts?relevance=unmatched&status=all&severity=all&fields=brief") : Promise.resolve([])
     ]);
   }
   catch (err) { $("posts").innerHTML = `<div class="empty">공지를 불러오지 못했습니다: ${esc(err.message)}</div>`; return; }
@@ -1835,7 +1836,7 @@ function alertToast(p) {
 const loadSeen = () => loadJson(SEEN, null);
 async function checkNew() {
   try {
-    const posts = await api("/api/posts?relevance=matched");
+    const posts = await api("/api/posts?relevance=matched&fields=brief");
     const stored = loadSeen();
     const seen = new Set(stored || []);
     const newIds = getNewIds();
@@ -1861,7 +1862,7 @@ $("testToast").addEventListener("click", () => {
   alertToast({ title: "[테스트] Microsoft 12월 정기 보안 업데이트 권고", link: "https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020", matched_technologies: [{ name: "Windows Server" }] });
 });
 $("simulate").addEventListener("click", async () => {
-  const posts = await api("/api/posts?relevance=matched");
+  const posts = await api("/api/posts?relevance=matched&fields=brief");
   const target = posts.find(p => p.status !== "조치 완료" && p.status !== "영향 없음") || posts[0];
   if (!target) return note("관련 공지가 아직 없습니다. '알림 테스트'를 사용하세요.");
   const seen = new Set(loadJson(SEEN, []) || []);

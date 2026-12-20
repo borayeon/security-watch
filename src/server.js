@@ -238,6 +238,7 @@ function queueBackfill(opts) {
   backfillQueue = job.catch(() => {});
   return job;
 }
+const pendingTechBackfill = new Map(); // 기술명 → 지난 공지 검색 대기 타이머
 const techNames = (list) => new Set(list.flatMap(s => s.techs || []).map(t => String(t.name || "").trim()).filter(Boolean));
 
 function buildStats(systems = overview()) {
@@ -298,12 +299,17 @@ app.post("/api/refresh", (_req, res) => {
   }
 });
 app.get("/api/posts", (req, res) => {
-  res.json(listPosts({
+  const rows = listPosts({
     q: String(req.query.q || ""),
     relevance: String(req.query.relevance || "all"),
     status: String(req.query.status || "all"),
     severity: String(req.query.severity || "all")
-  }));
+  });
+  // fields=brief: 본문·추출 버전 표를 빼서 응답을 가볍게 (새 공지 감지, 숨겨진 공지 안내용)
+  if (req.query.fields === "brief") {
+    return res.json(rows.map(({ content, extracted_versions, cves, ...rest }) => ({ ...rest, cves: (cves || []).slice(0, 6), cve_count: (cves || []).length })));
+  }
+  res.json(rows);
 });
 app.patch("/api/posts/:id/status", (req, res) => {
   const { status, actionDate } = req.body || {};
@@ -336,10 +342,16 @@ app.put("/api/systems", (req, res) => {
     syncPostStatus(openMatchedIds);
     res.json(overview());
     // 새로 등록한 기술은 지난 2년 공지를 제목으로 검색해 가져옴 (RSS에는 최신 10건만 있음)
+    // 자동 저장 중 입력하다 만 이름으로 검색하지 않도록 잠시 기다렸다가, 그때도 등록돼 있는 이름만 검색
     for (const name of techNames(getSystems())) {
       if (before.has(name)) continue;
-      queueBackfill({ keyword: name, days: 730, maxPages: 3 })
-        .catch(err => console.warn(`[BACKFILL] '${name}' 검색 실패: ${err.message}`));
+      clearTimeout(pendingTechBackfill.get(name));
+      pendingTechBackfill.set(name, setTimeout(() => {
+        pendingTechBackfill.delete(name);
+        if (!techNames(getSystems()).has(name)) return;
+        queueBackfill({ keyword: name, days: 730, maxPages: 3 })
+          .catch(err => console.warn(`[BACKFILL] '${name}' 검색 실패: ${err.message}`));
+      }, 20000));
     }
   }
   catch (error) { res.status(400).json({ error: error.message }); }
