@@ -262,8 +262,28 @@ function buildStats(systems = overview()) {
   };
 }
 
+// 서버가 시작될 때의 코드 시각: 트레이 실행기가 파일이 더 새로우면(업데이트 후) 서버를 다시 시작하는 데 씀
+function codeStampNow() {
+  if (isSea()) return 0;
+  let max = 0;
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) walk(f);
+      else max = Math.max(max, fs.statSync(f).mtimeMs);
+    }
+  };
+  try {
+    for (const d of ["src", "public"]) walk(path.join(codeRoot, d));
+    const cl = path.join(codeRoot, "CHANGELOG.md");
+    if (fs.existsSync(cl)) max = Math.max(max, fs.statSync(cl).mtimeMs);
+  } catch {}
+  return Math.floor(max);
+}
+const codeStamp = codeStampNow();
 app.get("/api/health", (_req, res) => res.json({
   ok: true,
+  codeStamp,
   collecting,
   enriching: isEnriching(),
   backfilling,
@@ -487,6 +507,10 @@ async function start() {
     if (!hasArchive()) syncKisaCatalog(15).catch(err => console.warn("[CATALOG] 초기 동기화 실패:", err.message));
   });
   server.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`[BOOT] ${port} 포트를 이미 쓰고 있습니다. Security Watch가 이미 실행 중이면 트레이 아이콘 우클릭 → '서버 재시작'을 누르거나, Security-Watch.vbs를 다시 실행하세요.`);
+      process.exit(1);
+    }
     console.error(`[BOOT] 서버 리스닝 실패 (${host}:${port}):`, err.message);
     process.exit(1);
   });

@@ -6,17 +6,34 @@ Set-Location $root
 $port = 3080
 $url = "http://127.0.0.1:$port"
 
-# 중복 실행 방지
-$created = $false
-$mutex = New-Object System.Threading.Mutex($true, "Global\SecurityWatchTray", [ref]$created)
-if (-not $created) { exit }
-
 New-Item -ItemType Directory -Force -Path "$root\logs" | Out-Null
 
 function Test-Server {
   try { (Invoke-RestMethod "$url/api/health" -TimeoutSec 2).ok -eq $true } catch { $false }
 }
+# 코드 파일(src, public, CHANGELOG.md) 중 가장 최근 수정 시각 (서버의 codeStamp와 같은 기준, 밀리초)
+function Get-CodeStamp {
+  $files = @(Get-ChildItem -Path (Join-Path $root "src"), (Join-Path $root "public") -File -Recurse -ErrorAction SilentlyContinue)
+  $cl = Join-Path $root "CHANGELOG.md"
+  if (Test-Path $cl) { $files += Get-Item $cl }
+  if (-not $files.Count) { return 0 }
+  $t = ($files | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+  return [DateTimeOffset]::new([DateTime]::SpecifyKind($t, [DateTimeKind]::Utc)).ToUnixTimeMilliseconds()
+}
+# 실행 중인 서버가 업데이트 전 코드로 돌고 있는지 (예전 서버는 codeStamp가 없음)
+function Test-ServerStale {
+  try { $h = Invoke-RestMethod "$url/api/health" -TimeoutSec 2 } catch { return $false }
+  if (-not $h.ok) { return $false }
+  $stamp = 0; if ($h.codeStamp) { $stamp = [int64]$h.codeStamp }
+  return ((Get-CodeStamp) -gt ($stamp + 1000))
+}
+function Wait-Server {
+  for ($i = 0; $i -lt 30; $i++) { if (Test-Server) { return $true }; Start-Sleep -Milliseconds 500 }
+  return $false
+}
 function Start-Server {
+  # 업데이트 뒤 예전 코드로 돌고 있으면 새 코드로 다시 시작
+  if (Test-ServerStale) { Stop-Server; Start-Sleep 1 }
   if (Test-Server) { return }
   # 의존성이 없으면 먼저 설치 (start.bat과 동일하게 동작)
   if (-not (Test-Path (Join-Path $root "node_modules"))) {
@@ -48,6 +65,20 @@ function New-StatusIcon($color) {
   $g.Dispose()
   [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
+# 이미 트레이가 떠 있으면: 서버가 예전 코드면 새로 시작하고, 대시보드만 열고 끝냄
+# (예전에는 아무 반응 없이 종료돼 '실행이 안 되는' 것처럼 보였음)
+$created = $false
+$mutex = New-Object System.Threading.Mutex($true, "Global\SecurityWatchTray", [ref]$created)
+if (-not $created) {
+  if (Test-ServerStale) { Stop-Server; Start-Sleep 1 }
+  if (-not (Test-Server)) {
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c node src\server.js >> logs\server.log 2>&1" -WindowStyle Hidden -WorkingDirectory $root
+    [void](Wait-Server)
+  }
+  Open-Dashboard
+  exit
+}
+
 $iconOn = New-StatusIcon ([System.Drawing.Color]::FromArgb(46, 204, 113))
 $iconOff = New-StatusIcon ([System.Drawing.Color]::FromArgb(231, 76, 60))
 
