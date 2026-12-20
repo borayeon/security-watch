@@ -1190,3 +1190,16 @@ table.ledger td:first-child a { color: inherit; }
 .side-btns { flex-wrap: wrap; } .side-btns > button { flex: 1 1 40%; }
 .mail-grid label.chk { grid-column: 1 / -1; align-self: auto; }
 .sys-name { flex-wrap: wrap; } .sys-name input[data-f="name"] { min-width: 240px; }
+
+/* 보안 주의사항 */
+.sec-modal { max-height: 88vh; overflow-y: auto; }
+.sec-list { padding-left: 20px; line-height: 1.6; display: grid; gap: 8px; }
+.sec-box { background: #fff7ed; border-radius: 8px; padding: 10px 14px; margin: 10px 0; font-size: 13px; }
+.sec-box ul, .sec-ed ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; }
+.sec-editions { display: grid; gap: 8px; }
+.sec-ed { border: 1px solid var(--line, #e5e7eb); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+.sec-ed p { margin: 4px 0 0; }
+.sec-ed.on { border-color: #2563eb; background: #eff6ff; }
+.sec-ed.off { opacity: .6; }
+.sec-cur { font-size: 11px; background: #2563eb; color: #fff; border-radius: 999px; padding: 1px 8px; margin-left: 4px; }
+.sec-link { margin-top: 8px; }

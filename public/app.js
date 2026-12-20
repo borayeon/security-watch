@@ -2297,6 +2297,31 @@ window.addEventListener("resize", hideTip);
 const GUIDE = "sw-guide-hidden";
 if (localStorage.getItem(GUIDE) === "1") $("guide").hidden = true;
 $("guideClose").addEventListener("click", () => { $("guide").hidden = true; localStorage.setItem(GUIDE, "1"); });
+/* ───────── 보안 주의사항 (첫 실행 때 한 번, 이후 사용 안내에서) ───────── */
+const SEC_ACK = "sw.securityAck.v1";
+function openSecurity() {
+  const ed = appInfo?.edition || 1;
+  document.querySelectorAll("[data-sec-ed]").forEach(el => {
+    const n = Number(el.dataset.secEd);
+    el.classList.toggle("on", n === ed);
+    el.classList.toggle("off", n > ed);
+    el.querySelector(".sec-cur")?.remove();
+    if (n === ed) el.querySelector("b").insertAdjacentHTML("afterend", ` <span class="sec-cur">지금 쓰는 단계</span>`);
+  });
+  if (!$("secModal").open) $("secModal").showModal();
+  requestAnimationFrame(() => { $("secModal").scrollTop = 0; });
+}
+$("secOk").addEventListener("click", () => { localStorage.setItem(SEC_ACK, "1"); $("secModal").close(); });
+// 확인 버튼으로만 닫히게 (Esc로 건너뛰지 않게 첫 실행 때만)
+$("secModal").addEventListener("cancel", (e) => { if (!localStorage.getItem(SEC_ACK)) e.preventDefault(); });
+document.addEventListener("click", (e) => { if (e.target.closest("[data-open-sec]")) openSecurity(); });
+// 단계 정보를 받은 뒤 첫 실행이면 표시
+setTimeout(function waitEdition(tries = 0) {
+  if (localStorage.getItem(SEC_ACK)) return;
+  if (!appInfo?.editionName && tries < 20) return setTimeout(() => waitEdition(tries + 1), 250);
+  openSecurity();
+}, 300);
+
 /* ───────── 패치노트 ───────── */
 // CHANGELOG.md를 간단히 그려서 보여 줌 (## 날짜, ### 분류, - 목록(들여쓰기 2칸 = 하위), `코드`, **굵게**, > 참고)
 const CL_SEEN = "sw.changelogSeen";
@@ -2348,6 +2373,7 @@ fetch("/api/changelog").then(r => r.ok ? r.text() : "").then(md => {
 $("openChangelog").addEventListener("click", openChangelog);
 $("clClose").addEventListener("click", () => $("clModal").close());
 
+$("help").addEventListener("click", () => { openSecurity(); });
 $("help").addEventListener("click", () => { $("guide").hidden = false; localStorage.removeItem(GUIDE); showTab("issues"); window.scrollTo({ top: 0, behavior: "smooth" }); });
 
 /* ───────── 시작 ───────── */
