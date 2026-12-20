@@ -89,7 +89,7 @@ Copy-Item .env.example .env
 |---|---|---|
 | `PORT` / `HOST` | `3080` / `127.0.0.1` | 대시보드 바인딩 포트 및 호스트 |
 | `ALLOWED_HOSTS` | (비어 있음) | `0.0.0.0` 등 외부 바인딩 시 허용할 접속 호스트/IP 쉼표 구분 목록 |
-| `EDITION` | `1` | 제품 단계. 1 단독(공지 알림·직접 입력·메일), 2 사이트별(+이 PC 매일 자체 점검), 3 중앙 수집(+다른 서버 보고 받기) |
+| `EDITION` | `1` | (소스 실행 전용, 실행 파일은 빌드 때 고정) 제품 단계. 1 단독(공지 알림·직접 입력·메일), 2 사이트별(+이 PC 매일 자체 점검), 3 중앙 수집(+다른 서버 보고 받기) |
 | `AGENT_RECEIVER` | `off` | 3단계에서 `on`일 때만 다른 서버의 보고를 받음 |
 | `AGENT_PORT` / `AGENT_HOST` | `3081` / `0.0.0.0` | 보고 전용 포트. 이 포트로는 보고 1개 경로만 열리고 대시보드는 계속 `HOST`(기본 127.0.0.1)에서만 열림 |
 | `AGENT_ALLOW_IPS` | (비어 있음) | 보고를 받을 서버 IP 목록(쉼표, CIDR 가능). 채우는 것을 권장 |
@@ -133,7 +133,13 @@ npm test
 npm run build:exe
 ```
 
-- `npm run build:exe`는 `esbuild` + Node.js SEA + .NET WinForms 트레이 래퍼를 결합해 `dist/Security-Watch.exe` 단일 파일을 생성합니다. (Windows + Node.js 22.13 이상 필요)
+- `npm run build:exe`는 `esbuild` + Node.js SEA + .NET WinForms 트레이 래퍼를 결합해 **단계별 실행 파일 3개**를 만듭니다. (Windows + Node.js 22.13 이상 필요)
+  - `dist/Security-Watch-1-Standalone.exe` 1단계 · 단독: KISA 공지 알림, 시스템 직접 입력, 메일 수신
+  - `dist/Security-Watch-2-Site.exe` 2단계 · 사이트별: 1단계 + 이 PC 자체 점검 (네트워크 수신 없음)
+  - `dist/Security-Watch-3-Hub.exe` 3단계 · 중앙 수집: 2단계 + 다른 서버 보고 받기 (`AGENT_RECEIVER=on`일 때만)
+  - 소스는 하나입니다. 빌드할 때 단계 번호(`__SW_EDITION__`)를 상수로 넣어, 그 단계에 없는 기능 모듈(`src/localcheck.js`, `src/receiver.js`)은 실행 파일에서 아예 빠집니다. 빌드 스크립트가 다른 단계 전용 코드가 섞이지 않았는지 검사합니다. 실행 파일의 단계는 `.env`로 바꿀 수 없습니다.
+  - 한 단계만 만들려면 `node scripts/build-exe.mjs 3`처럼 번호를 붙입니다.
+  - 소스로 실행할 때(`npm start`, `Security-Watch.vbs`)는 `.env`의 `EDITION`(기본 1)을 따릅니다. 개발할 때 단계를 바꿔 가며 확인하세요.
 - `dist/`, `build/`, `node_modules/`, `.env`, `config/systems.json`, `data/*.sqlite`, `logs/*.log`는 `.gitignore`로 제외됩니다.
 
 ---

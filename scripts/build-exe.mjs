@@ -10,12 +10,41 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const buildDir = path.join(root, "build");
 const distDir = path.join(root, "dist");
 
+// 단계별 실행 파일 3개를 같은 소스로 만듦. 단계 번호(__SW_EDITION__)를 상수로 박아 넣고
+// 그 단계에 없는 기능(2단계: localcheck.js, 3단계: receiver.js)은 번들에서 아예 빠지게 함
+//   node scripts/build-exe.mjs        → 3개 모두
+//   node scripts/build-exe.mjs 1 3    → 지정한 단계만
+const EDITIONS = {
+  1: { file: "Security-Watch-1-Standalone.exe", label: "1단계 · 단독" },
+  2: { file: "Security-Watch-2-Site.exe", label: "2단계 · 사이트별" },
+  3: { file: "Security-Watch-3-Hub.exe", label: "3단계 · 중앙 수집" }
+};
+const wanted = process.argv.slice(2).map(Number).filter(n => EDITIONS[n]);
+const list = wanted.length ? wanted : [1, 2, 3];
+
 fs.rmSync(buildDir, { recursive: true, force: true });
 fs.mkdirSync(buildDir, { recursive: true });
 fs.mkdirSync(distDir, { recursive: true });
 
+// 번들에 들어가면 안 되는 코드 표식 (빌드 후 검사)
+const MUST_NOT = {
+  1: ["/api/agent/report", "/api/local-check", "issueToken"],
+  2: ["/api/agent/report", "issueToken"],
+  3: []
+};
+
+for (const edition of list) {
+  await buildEdition(edition);
+}
+console.log(`\n모든 빌드 완료: ${list.map(n => path.join(distDir, EDITIONS[n].file)).join(", ")}`);
+
+async function buildEdition(edition) {
+const { file, label } = EDITIONS[edition];
+const eDir = path.join(buildDir, `e${edition}`);
+fs.mkdirSync(eDir, { recursive: true });
+console.log(`\n===== ${label} (${file}) =====`);
 console.log("[1/5] esbuild로 서버 번들링...");
-const bundleFile = path.join(buildDir, "server.cjs");
+const bundleFile = path.join(eDir, "server.cjs");
 await build({
   entryPoints: [path.join(root, "src", "server.js")],
   bundle: true,
@@ -27,15 +56,22 @@ await build({
     js: "const _importMetaUrl = require('node:url').pathToFileURL(__filename).href;"
   },
   define: {
-    "import.meta.url": "_importMetaUrl"
+    "import.meta.url": "_importMetaUrl",
+    __SW_EDITION__: String(edition)
   },
+  minifySyntax: true, // 단계 상수로 죽은 분기를 지워 해당 모듈 import 자체를 없앰
   logLevel: "info"
 });
+
+const bundled = fs.readFileSync(bundleFile, "utf8");
+const leaked = MUST_NOT[edition].filter(m => bundled.includes(m));
+if (leaked.length) throw new Error(`${label} 번들에 들어가면 안 되는 코드가 포함됨: ${leaked.join(", ")}`);
+console.log(`  확인: ${label}에 다른 단계 전용 코드 없음`);
 
 console.log("[2/5] Node SEA blob 생성...");
 const seaConfig = {
   main: bundleFile,
-  output: path.join(buildDir, "sea-prep.blob"),
+  output: path.join(eDir, "sea-prep.blob"),
   disableExperimentalSEAWarning: true,
   useCodeCache: false,
   assets: {
@@ -49,12 +85,12 @@ const seaConfig = {
     "public/favicon.svg": path.join(root, "public", "favicon.svg")
   }
 };
-const seaConfigFile = path.join(buildDir, "sea-config.json");
+const seaConfigFile = path.join(eDir, "sea-config.json");
 fs.writeFileSync(seaConfigFile, JSON.stringify(seaConfig, null, 2), "utf8");
 execFileSync(process.execPath, ["--experimental-sea-config", seaConfigFile], { stdio: "inherit" });
 
 console.log("[3/5] Node SEA 서버 실행 파일 조립 (postject)...");
-const serverExe = path.join(buildDir, "security-watch-server.exe");
+const serverExe = path.join(eDir, "security-watch-server.exe");
 fs.copyFileSync(process.execPath, serverExe);
 const blob = fs.readFileSync(seaConfig.output);
 await inject(serverExe, "NODE_SEA_BLOB", blob, {
@@ -63,16 +99,16 @@ await inject(serverExe, "NODE_SEA_BLOB", blob, {
 });
 
 console.log("[4/5] 서버 바이너리 GZip 압축...");
-const serverGz = path.join(buildDir, "server.exe.gz");
+const serverGz = path.join(eDir, "server.exe.gz");
 fs.writeFileSync(serverGz, zlib.gzipSync(fs.readFileSync(serverExe), { level: 6 }));
 
-console.log("[5/5] Windows GUI 트레이 실행 파일 컴파일 (Security-Watch.exe)...");
+console.log(`[5/5] Windows GUI 트레이 실행 파일 컴파일 (${file})...`);
 const csc = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
 if (!fs.existsSync(csc)) {
   throw new Error(`.NET Framework csc.exe를 찾을 수 없습니다: ${csc}`);
 }
-const builtExe = path.join(buildDir, "Security-Watch.exe");
-const outExe = path.join(distDir, "Security-Watch.exe");
+const builtExe = path.join(eDir, file);
+const outExe = path.join(distDir, file);
 execFileSync(csc, [
   "/nologo",
   "/optimize+",
@@ -99,3 +135,4 @@ try {
 
 const sizeMb = (fs.statSync(outExe).size / (1024 * 1024)).toFixed(1);
 console.log(`\n빌드 완료: ${outExe} (${sizeMb} MB)`);
+}

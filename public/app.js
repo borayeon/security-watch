@@ -347,7 +347,7 @@ function renderLedger() {
   }).join("")}</tbody></table>`;
 }
 function ledgerCsv() {
-  const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const q = csvCell; // 수식 인젝션 방지 포함
   const lines = [["시스템", "기술", "현재 버전", "업데이트할 버전", "상태", "취약 공지", "미처리 공지", "마지막 변경", "변경 이력"].map(q).join(",")];
   for (const r of ledgerFiltered()) {
     const hist = r.log.map(e => `${toDateVal(e.at)} ${e.from || "(없음)"}→${e.to || "(없음)"} (${VLOG_SRC[e.source] || e.source})`).join(" | ");

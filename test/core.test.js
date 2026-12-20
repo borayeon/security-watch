@@ -476,7 +476,8 @@ test("versions: 계열별 'X 미만' 표는 다른 계열 행을 현재 버전�
 
 test("agents: 자동 보고 토큰 확인과 보고 내용 변환", async () => {
   await import("../public/version-guide.js");
-  const { issueToken, systemIdByToken, parseAgentReport } = await import("../src/agents.js");
+  const { issueToken, systemIdByToken } = await import("../src/agentTokens.js");
+  const { parseAgentReport } = await import("../src/agents.js");
   const tok = issueToken("s-agent");
   assert.equal(systemIdByToken(tok), "s-agent");
   assert.equal(systemIdByToken(tok + "x"), null);
@@ -493,7 +494,8 @@ test("edition/agents: 허용 IP(CIDR), 토큰 해시 저장, 첫 IP 고정, 의�
   assert.equal(ipAllowed("192.168.1.77", ["192.168.0.0/24", "10.0.0.5"]), false);
   assert.equal(ipAllowed("10.0.0.5", ["192.168.0.0/24", "10.0.0.5"]), true);
 
-  const { issueToken, systemIdByToken, checkSource, splitSuspicious, getAgent } = await import("../src/agents.js");
+  const { issueToken, systemIdByToken, checkSource } = await import("../src/agentTokens.js");
+  const { splitSuspicious, getAgent } = await import("../src/agents.js");
   const { compareVersions, parseVersion } = await import("../src/versions.js");
   const tok = issueToken("s-pin");
   const raw = fs.readFileSync(path.join(tmpDir, "data", "agents.json"), "utf8");
@@ -515,4 +517,18 @@ test("edition/agents: 허용 IP(CIDR), 토큰 해시 저장, 첫 IP 고정, 의�
   ], compareVersions, parseVersion);
   assert.deepEqual(apply.map(r => r.techId), ["a", "d"]);
   assert.deepEqual(held.map(r => [r.techId, r.reason]), [["b", "버전이 낮아짐"], ["c", "메이저 버전이 바뀜"]]);
+});
+
+test("보안: 점검·설치 스크립트에 이름으로 명령을 끼워 넣을 수 없음", async () => {
+  await import("../public/version-guide.js");
+  const evil = "Node.js’; Start-Process calc; ’";
+  const ps = globalThis.buildVersionScript("A\nRemove-Item C:\\x", [{ name: evil }], "ps").script;
+  assert.ok(ps.includes("SW 'Node.js’’; Start-Process calc; ’’' { node -v }"), "PowerShell 스마트 따옴표도 두 번 써서 문자열 안에 가둠");
+  assert.ok(!/\nRemove-Item/.test(ps), "줄바꿈으로 주석을 끊고 명령을 넣을 수 없음");
+  const sh = globalThis.buildVersionScript("s", [{ name: "node.js'; rm -rf / #" }], "sh").script;
+  assert.ok(sh.includes(`sw 'node.js'\\''; rm -rf / #' 'node -v'`));
+  // 저장할 때도 이름의 제어 문자는 공백으로
+  saveSystems([{ id: "s-x", name: "줄\n바꿈", techs: [{ id: "t-x", name: "a\r\nb" }] }]);
+  assert.equal(getSystems()[0].name, "줄 바꿈");
+  assert.equal(getSystems()[0].techs[0].name, "a  b");
 });

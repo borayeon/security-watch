@@ -72,13 +72,21 @@ root.pickVersion = function (guide, raw) {
   return parts.join(".");
 };
 
+// 스크립트에 넣는 이름·주소 안전 처리 (명령 주입 방지)
+//  - 줄바꿈 등 제어 문자는 공백으로 (주석 줄을 끊고 명령을 끼워 넣지 못하게)
+//  - PowerShell은 ' 외에 ‘ ’ ‚ ‛ 도 작은따옴표로 취급하므로 모두 두 번 써서 이스케이프
+const oneLine = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, " ");
+const psQuote = (v) => `'${oneLine(v).replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+const shQuote = (v) => `'${oneLine(v).replace(/'/g, `'\\''`)}'`;
+root.scriptQuote = { oneLine, psQuote, shQuote };
+
 // 시스템의 기술 목록으로 버전 점검 스크립트 만들기 (kind: "ps" | "sh")
 root.buildVersionScript = function (sysName, techs, kind) {
-  const q = (v) => kind === "ps" ? `'${String(v).replace(/'/g, "''")}'` : `'${String(v).replace(/'/g, `'\\''`)}'`;
+  const q = (v) => kind === "ps" ? psQuote(v) : shQuote(v);
   const lines = kind === "ps"
-    ? [`# Security Watch 버전 점검: ${sysName}`, "# 이 서버의 PowerShell에서 실행한 뒤, 출력된 SW| 줄을 전부 복사해 붙여넣으세요.",
+    ? [`# Security Watch 버전 점검: ${oneLine(sysName)}`, "# 이 서버의 PowerShell에서 실행한 뒤, 출력된 SW| 줄을 전부 복사해 붙여넣으세요.",
        "function SW($n, [scriptblock]$b) { try { $v = (& $b 2>&1 | Out-String) -replace '\\s+', ' ' } catch { $v = '' }; \"SW|$n|$($v.Trim())\" }"]
-    : [`# Security Watch 버전 점검: ${sysName}`, "# 이 서버의 셸에서 실행한 뒤, 출력된 SW| 줄을 전부 복사해 붙여넣으세요.",
+    : [`# Security Watch 버전 점검: ${oneLine(sysName)}`, "# 이 서버의 셸에서 실행한 뒤, 출력된 SW| 줄을 전부 복사해 붙여넣으세요.",
        "sw() { v=$(eval \"$2\" 2>&1 | tr '\\n' ' '); echo \"SW|$1|$v\"; }"];
   const manual = [];
   for (const t of techs) {
@@ -87,10 +95,10 @@ root.buildVersionScript = function (sysName, techs, kind) {
     const g = root.versionGuideFor(name);
     const cmd = g?.[kind];
     if (!cmd) { manual.push(name); continue; }
-    if (g.inApp) lines.push(`# ${name}: 앱 폴더(package.json이 있는 곳)에서 실행해야 합니다.`);
+    if (g.inApp) lines.push(`# ${oneLine(name)}: 앱 폴더(package.json이 있는 곳)에서 실행해야 합니다.`);
     lines.push(kind === "ps" ? `SW ${q(name)} { ${cmd} }` : `sw ${q(name)} ${q(cmd)}`);
   }
-  if (manual.length) lines.push(`# 자동 점검 명령이 없어 직접 입력해야 하는 기술: ${manual.join(", ")}`);
+  if (manual.length) lines.push(`# 자동 점검 명령이 없어 직접 입력해야 하는 기술: ${oneLine(manual.join(", "))}`);
   return { script: lines.join("\n"), manual };
 };
 
@@ -101,9 +109,9 @@ root.buildAgentInstaller = function (sysName, techs, kind, url, token) {
   const fn = body.shift(); // SW / sw 함수 정의
   if (kind === "ps") {
     const agent = [
-      `# Security Watch 버전 자동 보고 에이전트: ${sysName}`,
-      `$SW_URL = '${url.replace(/'/g, "''")}'`,
-      `$SW_TOKEN = '${token}'`,
+      `# Security Watch 버전 자동 보고 에이전트: ${oneLine(sysName)}`,
+      `$SW_URL = ${psQuote(url)}`,
+      `$SW_TOKEN = ${psQuote(token)}`,
       `$SW_APP_DIR = ''  # npm 패키지(Express 등)를 점검하려면 앱 폴더 경로를 적으세요`,
       fn,
       "if ($SW_APP_DIR) { Set-Location $SW_APP_DIR }",
@@ -114,6 +122,8 @@ root.buildAgentInstaller = function (sysName, techs, kind, url, token) {
       "# Security Watch 자동 보고 설치 (관리자 PowerShell에서 한 번 실행)",
       "# 매일 09:00에 이 서버의 버전을 Security Watch로 보냅니다. 지금 한 번 바로 보냅니다.",
       "$dir = \"$env:ProgramData\\SecurityWatch\"; New-Item -ItemType Directory -Force $dir | Out-Null",
+      "# 폴더 권한을 SYSTEM·관리자만으로 제한 (일반 사용자가 토큰을 읽거나 스크립트를 바꾸지 못하게)",
+      "icacls $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null",
       "@'", agent, "'@ | Set-Content -Encoding UTF8 \"$dir\\sw-agent.ps1\"",
       "schtasks /Create /F /SC DAILY /ST 09:00 /TN \"SecurityWatch Agent\" /RU SYSTEM /TR \"powershell.exe -NoProfile -ExecutionPolicy Bypass -File `\"$dir\\sw-agent.ps1`\"\" | Out-Null",
       "& \"$dir\\sw-agent.ps1\""
@@ -121,9 +131,9 @@ root.buildAgentInstaller = function (sysName, techs, kind, url, token) {
   }
   const agent = [
     "#!/bin/sh",
-    `# Security Watch 버전 자동 보고 에이전트: ${sysName}`,
-    `SW_URL='${url.replace(/'/g, "'\\''")}'`,
-    `SW_TOKEN='${token}'`,
+    `# Security Watch 버전 자동 보고 에이전트: ${oneLine(sysName)}`,
+    `SW_URL=${shQuote(url)}`,
+    `SW_TOKEN=${shQuote(token)}`,
     "SW_APP_DIR=''  # npm 패키지(Express 등)를 점검하려면 앱 폴더 경로를 적으세요",
     fn,
     '[ -n "$SW_APP_DIR" ] && cd "$SW_APP_DIR"',

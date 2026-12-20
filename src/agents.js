@@ -6,12 +6,12 @@ import { appHome, writeFileAtomic } from "./paths.js";
 
 const file = process.env.AGENTS_FILE ? path.resolve(process.env.AGENTS_FILE) : path.join(appHome, "data", "agents.json");
 
-function read() {
+export function read() {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; }
 }
-function write(all) { writeFileAtomic(file, JSON.stringify(all, null, 2), "utf8"); }
+export function write(all) { writeFileAtomic(file, JSON.stringify(all, null, 2), "utf8"); }
 
-const sha = (t) => crypto.createHash("sha256").update(String(t)).digest("hex");
+export const sha = (t) => crypto.createHash("sha256").update(String(t)).digest("hex");
 // 예전 형식(토큰 원문 저장)을 해시로 바꿔 저장
 function migrate(all) {
   let changed = false;
@@ -21,7 +21,7 @@ function migrate(all) {
   if (changed) write(all);
   return all;
 }
-const load = () => migrate(read());
+export const load = () => migrate(read());
 
 // 화면용 (비밀값 제외)
 export function publicAgent(a) {
@@ -31,44 +31,6 @@ export function publicAgent(a) {
 }
 export function getAgents() { return load(); }
 export function getAgent(systemId) { return load()[systemId] || null; }
-
-// 토큰 발급(재발급하면 이전 토큰으로 오는 보고는 거부, 고정된 IP도 초기화). 원문은 이때 한 번만 돌려줌
-export function issueToken(systemId) {
-  const all = load();
-  const token = crypto.randomBytes(24).toString("base64url");
-  const { pinnedIp, ...rest } = all[systemId] || {};
-  all[systemId] = { ...rest, tokenHash: sha(token), issuedAt: new Date().toISOString() };
-  write(all);
-  return token;
-}
-export function revokeAgent(systemId) {
-  const all = load();
-  delete all[systemId];
-  write(all);
-}
-
-export function systemIdByToken(token) {
-  const t = String(token || "");
-  if (t.length < 20) return null;
-  const want = Buffer.from(sha(t), "hex");
-  for (const [sid, a] of Object.entries(load())) {
-    if (!a.tokenHash) continue;
-    if (crypto.timingSafeEqual(want, Buffer.from(a.tokenHash, "hex"))) return sid;
-  }
-  return null;
-}
-
-// 첫 보고의 IP로 고정. 다른 곳에서 같은 토큰으로 오면 거부 (토큰이 새어 나간 경우 대비)
-export function checkSource(systemId, ip) {
-  const all = load();
-  const a = all[systemId];
-  if (!a) return { ok: false };
-  if (!a.pinnedIp) { a.pinnedIp = ip; write(all); return { ok: true, pinned: true }; }
-  if (a.pinnedIp === ip) return { ok: true };
-  a.rejected = { at: new Date().toISOString(), ip, reason: `고정된 IP(${a.pinnedIp})가 아닌 곳에서 보고` };
-  write(all);
-  return { ok: false, pinnedIp: a.pinnedIp };
-}
 
 // 의심스러운 버전 변경(낮아짐, 메이저가 바뀜)은 바로 반영하지 않고 사람이 확인하도록 보류
 export function splitSuspicious(rows, compareVersions, parseVersion) {

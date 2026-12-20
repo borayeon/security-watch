@@ -2,8 +2,12 @@
 //  1 단독      : KISA 공지 알림 + 시스템 직접 입력 + 메일 수신
 //  2 사이트별  : 1 + 설치된 PC가 자기 버전을 매일 직접 점검 (네트워크로 아무것도 받지 않음)
 //  3 중앙 수집 : 2 + 다른 서버의 버전 보고 수신 (AGENT_RECEIVER=on 일 때만, 보고 전용 포트)
-const n = Number(String(process.env.EDITION || "1").trim());
+// 단계별 실행 파일은 빌드할 때 __SW_EDITION__이 숫자로 박힘 → .env로 바꿀 수 없음
+// 소스로 실행할 때(개발)만 .env의 EDITION을 따름 (기본 1)
+const built = typeof __SW_EDITION__ !== "undefined" ? __SW_EDITION__ : null;
+const n = built ?? Number(String(process.env.EDITION || "1").trim());
 export const EDITION = [1, 2, 3].includes(n) ? n : 1;
+export const BUILT_EDITION = built;
 export const EDITION_NAME = { 1: "단독", 2: "사이트별", 3: "중앙 수집" }[EDITION];
 
 const on = (v) => ["on", "true", "1", "yes"].includes(String(v || "").trim().toLowerCase());

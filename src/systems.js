@@ -7,7 +7,8 @@ const file = process.env.SYSTEMS_FILE ? path.resolve(process.env.SYSTEMS_FILE) :
 const exampleFile = fs.existsSync(path.join(appHome, "config", "systems.example.json"))
   ? path.join(appHome, "config", "systems.example.json")
   : path.join(codeRoot, "config", "systems.example.json");
-const str = (v) => String(v ?? "").trim();
+// 이름·버전에 줄바꿈 등 제어 문자가 섞이지 않게 (점검 스크립트·CSV·메일에 그대로 들어가므로)
+const str = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, " ").trim();
 
 export const needsUpdate = (t) => !!str(t.targetVersion) && str(t.targetVersion) !== str(t.currentVersion);
 
