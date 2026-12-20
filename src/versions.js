@@ -160,3 +160,31 @@ export function kisaVersionExamples(tech, posts = [], max = 4) {
   const parts = lens.length ? Math.min(...lens) : 0;
   return { examples: main.slice(0, max), kind: kinds.length ? kind : "", parts };
 }
+
+// 공지 1건이 이 기술(현재 버전)에 실제로 해당하는지 판정
+// 반환: { verdict: "vulnerable" | "safe" | "unknown", reason, fixed }
+//  - 공지 표의 영향 버전 범위에 현재 버전이 들어가면 취약
+//  - 범위 밖이거나 해결 버전 이상을 쓰고 있으면 해당 없음
+//  - 현재 버전이 없거나 공지에 이 제품의 버전 정보가 없으면 확인 필요
+export function impactVerdict(tech, post) {
+  const curTxt = String(tech?.currentVersion || "").trim();
+  const cur = parseVersion(curTxt);
+  if (!cur) return { verdict: "unknown", reason: "현재 버전이 입력되지 않았습니다.", fixed: "" };
+  const rows = post?.extracted_versions || [];
+  const named = rows.filter(v => String(v.product || "").trim());
+  const hits = named.filter(v => techMatches(String(v.product).toLowerCase(), tech));
+  const use = hits.length ? hits : (named.length ? [] : rows);
+  if (!use.length) return { verdict: "unknown", reason: "공지에 이 제품의 영향 버전 정보가 없습니다. 원문을 확인해 주세요.", fixed: "" };
+  const label = (v) => `${v.product ? v.product + " " : ""}${v.affected || ""}`.trim();
+  const inRange = use.find(v => inAffectedRange(cur, v.affected) === true);
+  if (inRange) {
+    return { verdict: "vulnerable", reason: `${curTxt}은(는) 영향 범위(${label(inRange)})에 포함됩니다.`, fixed: String(inRange.fixed || "") };
+  }
+  const t = autoTargetVersion(tech, [{ ...post, extracted_versions: use }]);
+  if (t?.ver) return { verdict: "vulnerable", reason: `해결 버전 ${t.ver}보다 낮은 ${curTxt}을(를) 사용 중입니다.`, fixed: t.ver };
+  if (t?.patched) return { verdict: "safe", reason: `${curTxt}은(는) 영향 범위 밖이거나 이미 해결 버전 이상입니다.`, fixed: "" };
+  if (use.every(v => inAffectedRange(cur, v.affected) === false)) {
+    return { verdict: "safe", reason: `${curTxt}은(는) 공지의 영향 범위에 포함되지 않습니다.`, fixed: "" };
+  }
+  return { verdict: "unknown", reason: "공지의 버전 표기와 현재 버전을 비교할 수 없습니다. 원문을 확인해 주세요.", fixed: "" };
+}

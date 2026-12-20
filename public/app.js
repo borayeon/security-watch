@@ -258,6 +258,7 @@ function postRow(p, newIds, key, kind) {
     <div class="issue-post-top">
       ${isNew ? `<span class="badge new">NEW</span>` : ""}
       ${sevBadge(p)}
+      ${impactBadge(p)}
       <a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${esc(p.title)}</a>
       <span class="muted">${esc(fmtDate(p.published_at))}</span>
       <span class="post-btns">${done}<button class="ghost small" data-post-ack="${esc(key)}|${esc(p.id)}|na" data-tip="이 시스템에는 해당하지 않는 공지입니다. (다른 시스템에는 그대로 남습니다)">영향 없음</button></span>
@@ -267,6 +268,28 @@ function postRow(p, newIds, key, kind) {
       ${(p.versionHints || []).map(h => `<span class="hint">${esc(h)}</span>`).join("")}
     </div>` : ""}
   </div>`;
+}
+
+// 공지별 영향 판정 배지: 현재 버전과 공지의 영향 범위를 비교한 결과
+const IMPACT = { vulnerable: ["취약", "imp-bad"], safe: ["해당 없음", "imp-ok"], unknown: ["확인 필요", "imp-unk"] };
+function impactBadge(p) {
+  const im = p.impact; if (!im || !IMPACT[im.verdict]) return "";
+  const [label, cls] = IMPACT[im.verdict];
+  return `<span class="badge impact ${cls}" data-tip="${esc(im.reason || "")}">${label}</span>`;
+}
+function impactCounts(posts) {
+  const c = { vulnerable: 0, safe: 0, unknown: 0 };
+  for (const p of posts) if (p.impact && c[p.impact.verdict] != null) c[p.impact.verdict]++;
+  return c;
+}
+function impactSummary(t) {
+  const c = impactCounts(t.posts || []);
+  if (!c.vulnerable && !c.safe) return "";
+  const parts = [];
+  if (c.vulnerable) parts.push(`<span class="imp-sum imp-bad">취약 ${c.vulnerable}</span>`);
+  if (c.safe) parts.push(`<span class="imp-sum imp-ok">해당 없음 ${c.safe}</span>`);
+  if (c.unknown) parts.push(`<span class="imp-sum imp-unk">확인 필요 ${c.unknown}</span>`);
+  return `<div class="imp-sums" data-tip="현재 버전 ${esc(t.currentVersion || "-")}을 각 공지의 영향 범위와 비교한 결과">${parts.join("")}</div>`;
 }
 
 // 펼친 관련 공지 목록: 같은 제목이 반복되면 최신 1건만 보이고 지난 공지는 접어 둠
@@ -323,6 +346,8 @@ function itemButtons(s, t, a, isOpen) {
   if (a.kind === "patched") btns.push(`<button class="done" data-item-ack="${esc(key)}|done" data-tip="관련 공지 ${n}건을 이 시스템에서 '조치 완료'로 정리합니다.">확인 완료</button>`);
   if (a.kind === "check") btns.push(`<button class="done" data-item-ack="${esc(key)}|done" data-tip="조치를 마쳤으면 누르세요. 관련 공지 ${n}건이 이 시스템에서 정리됩니다.">조치 완료</button>`);
   if (a.kind === "nover") btns.push(`<button class="secondary" data-open="${esc(s.id)}" data-tip="시스템 관리에서 현재 버전 입력">버전 입력</button>`);
+  const safeIds = t.posts.filter(p => p.impact?.verdict === "safe").map(p => p.id);
+  if (safeIds.length && safeIds.length < n) btns.push(`<button class="secondary" data-safe-ack="${esc(key)}" data-tip="현재 버전이 영향 범위 밖인 공지 ${safeIds.length}건만 '영향 없음'으로 정리합니다. 취약·확인 필요 공지는 남습니다.">해당 없음 ${safeIds.length}건 정리</button>`);
   if (n) btns.push(`<button class="ghost bordered" data-item-ack="${esc(key)}|na" data-tip="이 시스템에는 해당하지 않습니다. 관련 공지 ${n}건이 이 시스템에서만 정리됩니다.">영향 없음</button>`);
   if (n) btns.push(`<button class="btn-toggle ${isOpen ? "on" : ""}" data-actopen="${esc(key)}" data-tip="관련 공지를 펼쳐 한 건씩 확인·처리">공지 ${n}건 ${isOpen ? "▴" : "▾"}</button>`);
   return btns.join("");
@@ -466,6 +491,7 @@ function renderIssues() {
         <div class="act-body">
           <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}</div>
           <div class="act-desc">${a.text}</div>
+          ${impactSummary(t)}
           ${top ? `<button type="button" class="act-post-btn" data-actopen="${esc(key)}" data-tip="클릭하여 관련 공지 상세 ${isOpen ? "접기" : "펼치기"}"><span>${esc(top.title)}${t.posts.length > 1 ? ` 외 ${t.posts.length - 1}건` : ""}</span></button>` : ""}
         </div>
         <div class="act-btns">${itemButtons(s, t, a, isOpen)}</div>
@@ -847,6 +873,12 @@ document.addEventListener("click", async (e) => {
   else if (d.toggle) { open.has(d.toggle) ? open.delete(d.toggle) : open.add(d.toggle); renderSystems(); }
   else if (d.actopen) { actOpen.has(d.actopen) ? actOpen.delete(d.actopen) : actOpen.add(d.actopen); renderIssues(); }
   else if (d.adv) { advOpen.has(d.adv) ? advOpen.delete(d.adv) : advOpen.add(d.adv); renderSystems(); }
+  else if (d.safeAck) {
+    const [sid, tid] = d.safeAck.split("|");
+    const t = data.find(x => x.id === sid)?.techs.find(x => x.id === tid);
+    const ids = (t?.posts || []).filter(p => p.impact?.verdict === "safe").map(p => p.id);
+    if (ids.length) await ackItem(sid, tid, "na", ids);
+  }
   else if (d.itemAck) { const [sid, tid, st] = d.itemAck.split("|"); await ackItem(sid, tid, st); }
   else if (d.postAck) { const [sid, tid, pid, st] = d.postAck.split("|"); await ackItem(sid, tid, st, [pid]); }
   else if (d.undoUpdate) { const [sid, tid] = d.undoUpdate.split("|"); await undoUpdate(sid, tid); }

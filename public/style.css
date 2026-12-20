@@ -1118,3 +1118,11 @@ mark.kw { background: #dbeafe; color: #1e40af; font-weight: 600; border-radius: 
 .changelog code { font-family: Consolas, monospace; font-size: 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
 .changelog hr { border: 0; border-top: 1px dashed var(--line); margin: 12px 0; }
 .changelog .cl-note { background: var(--blue-soft); border-radius: 6px; padding: 6px 10px; margin: 8px 0; }
+
+/* 공지별 영향 판정 */
+.badge.impact { font-size: 11px; border-radius: 5px; font-weight: 600; }
+.imp-bad { background: #fee2e2; color: #b91c1c; }
+.imp-ok { background: #dcfce7; color: #166534; }
+.imp-unk { background: #f1f5f9; color: #475569; }
+.imp-sums { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 2px; }
+.imp-sum { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; font-weight: 600; }

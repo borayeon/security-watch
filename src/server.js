@@ -11,7 +11,7 @@ import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
-import { autoTargetVersion, kisaVersionExamples } from "./versions.js";
+import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
 
 const app = express();
@@ -122,7 +122,8 @@ function overview() {
           cves: (cves || []).slice(0, 6),
           versionHints: hintForTech(t, extracted_versions),
           severity: severity || "", severityScore: severity_score ?? null,
-          severitySource: severity_source || "", severityDetail: severity_detail || ""
+          severitySource: severity_source || "", severityDetail: severity_detail || "",
+          impact: impactVerdict(t, { extracted_versions })
         }))
         // 심각도 등급 → CVSS 점수 → 최신 게시일 순으로 높은 공지를 위로
         .sort((a, b) => severityRank(b.severity) - severityRank(a.severity)

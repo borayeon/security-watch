@@ -421,3 +421,17 @@ test("versions: KISA 공지의 해결 버전 표기 형식 (현재 버전 입력
   assert.equal(versionKind("2022"), "year");
   assert.equal(versionKind("20348.2849"), "build");
 });
+
+test("versions: 공지별 영향 판정 (취약 / 해당 없음 / 확인 필요)", async () => {
+  const { impactVerdict } = await import("../src/versions.js");
+  const post = { extracted_versions: [
+    { product: "Node.js", affected: "22.24.0 미만", fixed: "22.24.0 이상" },
+    { product: "Node.js", affected: "25.0.0 이상 26.15.0 미만", fixed: "26.15.0 이상" }
+  ] };
+  assert.equal(impactVerdict({ name: "Node.js", currentVersion: "22.13.0" }, post).verdict, "vulnerable");
+  assert.equal(impactVerdict({ name: "Node.js", currentVersion: "26.15.1" }, post).verdict, "safe");
+  assert.equal(impactVerdict({ name: "Node.js", currentVersion: "" }, post).verdict, "unknown");
+  assert.equal(impactVerdict({ name: "Node.js", currentVersion: "22.13.0" }, { extracted_versions: [] }).verdict, "unknown");
+  const only26 = { extracted_versions: [{ product: "Node.js", affected: "26.0.0 이상 26.15.1 미만", fixed: "26.15.1 이상" }] };
+  assert.equal(impactVerdict({ name: "Node.js", currentVersion: "22.13.0" }, only26).verdict, "safe");
+});
