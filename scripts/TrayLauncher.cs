@@ -661,9 +661,12 @@ namespace SecurityWatchLauncher
                         if (row[1] == "긴급" || row[1] == "높음") { isUrgent = true; break; }
                     }
 
+                    // due: 로 시작하는 줄은 조치 기한이 지난 항목 알림
+                    bool allDue = fresh.TrueForAll(r => r[0].StartsWith("due:"));
+                    string kindLabel = allDue ? "조치 기한 지남" : "신규 보안공지";
                     string tipTitle = fresh.Count == 1
-                        ? "[Security Watch] 신규 보안공지" + (string.IsNullOrEmpty(sev) ? "" : " (" + sev + ")")
-                        : "[Security Watch] 신규 보안공지 " + fresh.Count + "건";
+                        ? "[Security Watch] " + kindLabel + (string.IsNullOrEmpty(sev) ? "" : " (" + sev + ")")
+                        : "[Security Watch] " + kindLabel + " " + fresh.Count + "건";
                     string tipText = (string.IsNullOrEmpty(techs) ? "" : techs + " — ") + title
                         + (fresh.Count > 1 ? " 외 " + (fresh.Count - 1) + "건" : "");
                     if (tipText.Length > 240) tipText = tipText.Substring(0, 237) + "...";

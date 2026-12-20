@@ -89,8 +89,11 @@ Copy-Item .env.example .env
 |---|---|---|
 | `PORT` / `HOST` | `3080` / `127.0.0.1` | 대시보드 바인딩 포트 및 호스트 |
 | `ALLOWED_HOSTS` | (비어 있음) | `0.0.0.0` 등 외부 바인딩 시 허용할 접속 호스트/IP 쉼표 구분 목록 |
+| (매일 자동 보고) | | 다른 서버의 에이전트가 보고하려면 `HOST=0.0.0.0`으로 실행하고 방화벽에서 포트 허용. 보고(`/api/agent/report`)는 시스템별 토큰으로만 받음 |
 | `POLL_CRON` | `*/5 * * * *` | KISA RSS 자동 수집 주기 |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `MAIL_TO` | (비어 있음) | 이메일 알림 발송용 SMTP 설정 |
+| `DUE_DAYS` | `7,14,30,60` | 조치 기한(일): 긴급, 높음, 중간, 낮음·미분류 |
+| `DIGEST_CRON` | `0 9 * * *` | 조치 기한 요약 메일 발송 시각 (SMTP 설정 시) |
 | `NOTIFY_EXISTING_ON_FIRST_RUN` | `false` | 최초 실행 시 기존 RSS 글 메일 발송 여부 |
 | `KISA_BACKFILL_DAYS` | `90` | 최초 실행 시 KISA 게시판에서 가져올 지난 공지 기간(일, 7~365) |
 | `NVD_API_KEY` / `NVD_LOOKUP` | (비어 있음) / `true` | NVD API 키 및 외부 CVSS 조회 활성화 여부 |

@@ -534,7 +534,92 @@ function recentActions() {
   return out.sort((a, b) => t0(b.at) - t0(a.at)).slice(0, 8);
 }
 
+/* ───────── 조치 기한 · 오늘 할 일 ───────── */
+function dueInfo(due) {
+  if (!due) return null;
+  const days = Math.round((new Date(due + "T00:00:00") - new Date(todayStr() + "T00:00:00")) / 86400000);
+  return { days, over: days < 0, soon: days >= 0 && days <= 3, label: days < 0 ? `${-days}일 지연` : days === 0 ? "오늘 기한" : `D-${days}` };
+}
+function dueBadge(due) {
+  const d = dueInfo(due); if (!d) return "";
+  const cls = d.over ? "due-over" : d.soon ? "due-soon" : "due-ok";
+  return `<span class="badge due ${cls}" data-tip="조치 기한 ${esc(due)} (공지를 안 날부터 긴급 7일 · 높음 14일 · 중간 30일 · 그 외 60일)">${d.label}</span>`;
+}
+let todayAll = false;
+function todayTasks() {
+  const tasks = [];
+  for (const s of data || []) {
+    const ag = s.agent;
+    if (ag?.enabled && ag.lastReportAt && agentAge(ag.lastReportAt) > AGENT_STALE_H) {
+      tasks.push({ pri: 2, sev: 9, due: "", s, t: null, what: `자동 보고 끊김 · 마지막 ${esc(fmtDateTime(ag.lastReportAt))}`, kind: "agent",
+        btn: `<button class="secondary small" data-open="${esc(s.id)}">설정 확인</button>` });
+    }
+    for (const t of s.techs || []) {
+      if (!t.issue) continue;
+      const a = actionOf(t);
+      const key = `${s.id}|${t.id}`;
+      const d = dueInfo(t.dueAt);
+      const c = impactCounts(t.posts || []);
+      const sev = SEV_ORDER.indexOf(t.maxSeverity || "");
+      const pri = d?.over ? 0 : d?.soon ? 1 : 2;
+      if (a.kind === "update") {
+        tasks.push({ pri, sev, due: t.dueAt, s, t, kind: "update",
+          what: `<span class="vflow">${esc(t.currentVersion || "?")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span> 업데이트${c.vulnerable ? ` · 취약 공지 ${c.vulnerable}건` : ""}`,
+          btn: `<button class="done small" data-done="${esc(key)}" data-tip="업데이트를 마쳤으면 누르세요. 해결된 공지가 함께 정리됩니다.">업데이트 완료</button>` });
+      } else if (a.kind === "nover") {
+        tasks.push({ pri: 3, sev, due: "", s, t, kind: "nover", what: esc(a.label),
+          btn: `<button class="secondary small" data-open="${esc(s.id)}">버전 입력</button>` });
+      } else if (a.kind === "check" && (c.vulnerable || c.unknown)) {
+        tasks.push({ pri, sev, due: t.dueAt, s, t, kind: "check", what: `공지 ${c.vulnerable + c.unknown}건 확인${c.vulnerable ? ` (취약 ${c.vulnerable})` : ""}`,
+          btn: `<button class="secondary small" data-today-open="${esc(key)}">공지 보기</button>` });
+      } else if (a.kind === "patched" || a.kind === "check") {
+        tasks.push({ pri: 4, sev, due: "", s, t, kind: "patched", what: "이미 해결된 버전 · 확인만 하면 됩니다",
+          btn: `<button class="ghost bordered small" data-item-ack="${esc(key)}|done">확인 완료</button>` });
+      }
+    }
+  }
+  return tasks.sort((x, y) => x.pri - y.pri || x.sev - y.sev || String(x.due || "9").localeCompare(String(y.due || "9")));
+}
+function renderToday() {
+  const el = $("today"); if (!el) return;
+  if (!(data || []).length) { el.hidden = true; return; }
+  el.hidden = false;
+  const tasks = todayTasks();
+  const n = (f) => tasks.filter(f).length;
+  const over = n(x => x.pri === 0), soon = n(x => x.pri === 1), upd = n(x => x.kind === "update"),
+    chk = n(x => x.kind === "check"), nover = n(x => x.kind === "nover"), agent = n(x => x.kind === "agent");
+  const d = new Date();
+  const head = `<div class="today-head"><h3>오늘 할 일 <span class="muted">${d.getMonth() + 1}월 ${d.getDate()}일</span></h3>
+    <div class="today-chips">
+      ${over ? `<span class="tchip t-over">기한 지남 ${over}</span>` : ""}
+      ${soon ? `<span class="tchip t-soon">3일 안에 기한 ${soon}</span>` : ""}
+      ${upd ? `<span class="tchip">업데이트 ${upd}</span>` : ""}
+      ${chk ? `<span class="tchip">공지 확인 ${chk}</span>` : ""}
+      ${nover ? `<span class="tchip">버전 입력 ${nover}</span>` : ""}
+      ${agent ? `<span class="tchip t-over">자동 보고 끊김 ${agent}</span>` : ""}
+    </div></div>`;
+  if (!tasks.length) { el.innerHTML = head + `<p class="today-done">✓ 오늘 할 일이 없습니다. 모든 시스템이 KISA 공지 기준으로 최신 상태입니다.</p>`; return; }
+  const LIMIT = 6;
+  const shown = todayAll ? tasks : tasks.slice(0, LIMIT);
+  el.innerHTML = head + `<ol class="today-list">${shown.map(x => `<li class="today-row p${x.pri}">
+      <span class="today-sev">${x.t?.maxSeverity ? `<span class="badge sev sev-${x.t.maxSeverity}">${SEV[x.t.maxSeverity]}</span>` : ""}</span>
+      <span class="today-what"><b>${esc(x.t ? x.t.name : x.s.name)}</b>${x.t ? ` <a class="act-sys" href="#systems" data-open="${esc(x.s.id)}">${esc(x.s.name)}</a>` : ""}<span class="today-do">${x.what}</span></span>
+      ${dueBadge(x.due)}
+      <span class="today-btn">${x.btn}</span>
+    </li>`).join("")}</ol>
+    ${tasks.length > LIMIT ? `<button class="ghost small today-more" data-today-more>${todayAll ? "접기" : `${tasks.length - LIMIT}건 더 보기`}</button>` : ""}`;
+}
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-today-more]")) { todayAll = !todayAll; renderToday(); return; }
+  const o = e.target.closest("[data-today-open]");
+  if (o) {
+    actOpen.add(o.dataset.todayOpen); renderIssues();
+    document.querySelector(`[data-actopen="${CSS.escape(o.dataset.todayOpen)}"]`)?.closest(".act")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+});
+
 function renderIssues() {
+  renderToday();
   const sum = summarizeLocal(data);
   const setStat = (id, val, sub = "") => {
     const el = $(id);
@@ -645,7 +730,7 @@ function renderIssues() {
       <div class="act-row">
         ${actScoreBox(top)}
         <div class="act-body">
-          <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}</div>
+          <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}${dueBadge(t.dueAt)}</div>
           <div class="act-desc">${a.text}</div>
           ${impactSummary(t)}
           ${top ? `<button type="button" class="act-post-btn" data-actopen="${esc(key)}" data-tip="클릭하여 관련 공지 상세 ${isOpen ? "접기" : "펼치기"}"><span>${esc(top.title)}${t.posts.length > 1 ? ` 외 ${t.posts.length - 1}건` : ""}</span></button>` : ""}

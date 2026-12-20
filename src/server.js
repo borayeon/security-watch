@@ -13,6 +13,7 @@ import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
 import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
+import { sendDueDigest } from "./notifier.js";
 import { getAgents, getAgent, issueToken, systemIdByToken, recordReport, parseAgentReport, pruneAgents } from "./agents.js";
 import "../public/version-guide.js"; // globalThis.pickVersion / versionGuideFor (화면과 같은 버전 변환 규칙)
 
@@ -110,6 +111,40 @@ function syncPostStatus(postIds, actionDate, restore = {}) {
 }
 
 // 시스템 > 기술 목록 + 기술별 이슈(업데이트 필요, 미처리 관련 공지) + 최근 처리 내역
+// 조치 기한: 공지를 안 날(게시일과 처음 수집한 날 중 늦은 날)부터 심각도별 일수
+// .env DUE_DAYS="긴급,높음,중간,낮음·미분류" (기본 7,14,30,60)
+const DUE = (() => {
+  const d = String(process.env.DUE_DAYS || "").split(",").map(x => Number(x.trim()));
+  const pick = (i, def) => (d[i] > 0 ? d[i] : def);
+  return { critical: pick(0, 7), high: pick(1, 14), medium: pick(2, 30), low: pick(3, 60), "": pick(3, 60) };
+})();
+function dueDateOf(p) {
+  const start = [String(p.published_at || "").slice(0, 10), String(p.first_seen_at || "").slice(0, 10)].filter(Boolean).sort().at(-1);
+  if (!start) return "";
+  const d = new Date(start + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + (DUE[p.severity || ""] ?? DUE[""]));
+  return d.toISOString().slice(0, 10);
+}
+
+function localDay(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+// 기한이 지났거나 곧 다가오는 조치 항목 (메일 요약·트레이 알림용)
+function dueItems(soonDays = 2) {
+  const today = localDay();
+  const soon = new Date(); soon.setDate(soon.getDate() + soonDays);
+  const soonDay = localDay(soon);
+  const out = [];
+  for (const s of overview()) for (const t of s.techs || []) {
+    if (!t.dueAt || t.dueAt > soonDay) continue;
+    out.push({ system: s.name, tech: t.name, dueAt: t.dueAt, overdue: t.dueAt < today, severity: t.maxSeverity || "",
+      action: t.needsUpdate ? `${t.currentVersion || "?"} → ${t.effectiveTarget} 업데이트` : "공지 확인 후 조치",
+      posts: (t.posts || []).filter(p => p.due).length });
+  }
+  return out.sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+}
+
 function overview() {
   const allPosts = listPosts({ limit: 0 });
   const agents = getAgents();
@@ -119,15 +154,17 @@ function overview() {
     const techs = (s.techs || []).map(t => {
       const open = openPostsFor(t, matched);
       const related = open
-        .map(({ id, title, link, published_at, status, action_date, cves, extracted_versions,
+        .map(({ id, title, link, published_at, first_seen_at, status, action_date, cves, extracted_versions,
           severity, severity_score, severity_source, severity_detail }) => ({
           id, title, link, published_at, status, action_date: action_date || "",
           cves: (cves || []).slice(0, 6),
           versionHints: hintForTech(t, extracted_versions),
           severity: severity || "", severityScore: severity_score ?? null,
           severitySource: severity_source || "", severityDetail: severity_detail || "",
-          impact: impactVerdict(t, { extracted_versions })
+          impact: impactVerdict(t, { extracted_versions }),
+          first_seen_at: first_seen_at || ""
         }))
+        .map(p => ({ ...p, due: p.impact.verdict === "safe" ? "" : dueDateOf(p) }))
         // 심각도 등급 → CVSS 점수 → 최신 게시일 순으로 높은 공지를 위로
         .sort((a, b) => severityRank(b.severity) - severityRank(a.severity)
           || (b.severityScore ?? -1) - (a.severityScore ?? -1)
@@ -140,6 +177,7 @@ function overview() {
         id, title: byId.get(id)?.title || "(삭제된 공지)", link: byId.get(id)?.link || "", ...a
       }));
       return {
+        dueAt: related.map(p => p.due).filter(Boolean).sort()[0] || "",
         ...t, ...target, keywords: keywords(t), versionGuide: kisaVersionExamples(t, allPosts), needsUpdate: update, posts: related, maxSeverity, maxSeverityScore, handled,
         issue: update || related.length > 0
       };
@@ -316,8 +354,13 @@ app.get("/api/stats", (_req, res) => res.json(buildStats()));
 app.get("/api/alerts/tray", (_req, res) => {
   const sevMap = { critical: "긴급", high: "높음", medium: "중간", low: "낮음" };
   const byPost = new Map();
+  const due = [];
+  const today = localDay();
   for (const s of overview()) {
     for (const t of s.techs || []) {
+      if (t.dueAt && t.dueAt < today) {
+        due.push({ id: `due:${s.id}:${t.id}:${t.dueAt}`, sev: sevMap[t.maxSeverity] || "", techs: t.name, title: `${s.name} · 기한 ${t.dueAt} 지남 (${t.needsUpdate ? `${t.currentVersion || "?"} → ${t.effectiveTarget} 업데이트` : "공지 확인"})` });
+      }
       for (const p of t.posts || []) {
         const cur = byPost.get(p.id) || { id: p.id, sev: sevMap[p.severity] || "", title: p.title, techs: new Set() };
         cur.techs.add(t.name);
@@ -326,7 +369,8 @@ app.get("/api/alerts/tray", (_req, res) => {
     }
   }
   const clean = (v) => String(v || "").replace(/[\t\r\n]+/g, " ").trim();
-  const lines = [...byPost.values()].map(x => `${clean(x.id)}\t${clean(x.sev)}\t${clean([...x.techs].join(", "))}\t${clean(x.title)}`);
+  const lines = [...byPost.values()].map(x => `${clean(x.id)}\t${clean(x.sev)}\t${clean([...x.techs].join(", "))}\t${clean(x.title)}`)
+    .concat(due.map(x => `${clean(x.id)}\t${clean(x.sev)}\t${clean(x.techs)}\t${clean(x.title)}`));
   res.type("text/plain; charset=utf-8").send(lines.join("\n"));
 });
 app.post("/api/refresh", (_req, res) => {
@@ -571,7 +615,17 @@ async function start() {
     runCollection().catch(error => console.error("[RSS] 정기 수집 실패:", error.message));
   });
 
+  // 매일 아침 조치 기한 요약 메일 (SMTP 설정 시, 하루 한 번)
+  const digestTask = cron.schedule(process.env.DIGEST_CRON || "0 9 * * *", () => {
+    const day = localDay();
+    if (getMeta("last_digest_day") === day) return;
+    sendDueDigest(dueItems(), day)
+      .then(sent => { if (sent) setMeta("last_digest_day", day); })
+      .catch(err => console.warn("[MAIL] 조치 기한 요약 발송 실패:", err.message));
+  });
+
   const shutdown = () => {
+    try { digestTask.stop(); } catch {}
     try { task.stop(); } catch {}
     try { saveDb(); } catch {}
     server.close(() => process.exit(0));

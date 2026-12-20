@@ -54,3 +54,31 @@ export async function sendAlert(post) {
   console.log(`[MAIL] 발송 완료: ${post.title}`);
   return true;
 }
+
+// 매일 아침 조치 기한 요약 메일 (기한 지남 + 곧 다가옴)
+export async function sendDueDigest(items, day) {
+  if (!configured() || !items.length) return false;
+  const port = Number(process.env.SMTP_PORT || 587);
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure: String(process.env.SMTP_SECURE).toLowerCase() === "true",
+    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined
+  });
+  const over = items.filter(i => i.overdue), soon = items.filter(i => !i.overdue);
+  const line = (i) => `- [${severityLabel(i.severity) || "미분류"}] ${i.system} / ${i.tech}: ${i.action} (기한 ${i.dueAt}, 공지 ${i.posts}건)`;
+  await transporter.sendMail({
+    from: process.env.MAIL_FROM,
+    to: process.env.MAIL_TO.split(",").map(x => x.trim()).filter(Boolean),
+    subject: `[Security Watch] 조치 기한 알림 ${day}: 지연 ${over.length}건 · 임박 ${soon.length}건`,
+    text: [
+      `${day} 기준 조치 기한 현황입니다.`, "",
+      over.length ? `■ 기한 지남 (${over.length}건)\n${over.map(line).join("\n")}` : "■ 기한 지난 항목 없음",
+      "",
+      soon.length ? `■ 2일 안에 기한 (${soon.length}건)\n${soon.map(line).join("\n")}` : "■ 곧 기한이 되는 항목 없음",
+      "", "자세한 내용은 Security Watch 이슈 현황의 '오늘 할 일'에서 확인하세요."
+    ].join("\n")
+  });
+  console.log(`[MAIL] 조치 기한 요약 발송: 지연 ${over.length}건, 임박 ${soon.length}건`);
+  return true;
+}
