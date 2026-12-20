@@ -2087,7 +2087,14 @@ function renderLastCollect(h) {
   const el = $("lastCollect");
   if (!el) return;
   const ok = h?.lastCollectAt ? fmtDateTime(h.lastCollectAt) : "";
-  el.textContent = `마지막 수집\n${ok || "없음"}`;
+  const next = h?.nextCollectAt ? fmtDateTime(h.nextCollectAt).slice(11) : "";
+  el.textContent = `마지막 수집\n${ok || "없음"}${next ? `\n다음 수집 ${next}` : ""}`;
+  if (h?.pollEveryMin) {
+    const every = `${h.pollEveryMin}분`;
+    $("health").dataset.tip = `'정상'이면 ${every}마다 KISA 공지를 자동으로 수집하고 있습니다.`;
+    $("collect").dataset.tip = `${every} 주기를 기다리지 않고 지금 KISA 공지를 수집합니다.`;
+    const ft = $("pollFoot"); if (ft) ft.textContent = `${every} 주기`;
+  }
   const failedLater = h?.lastErrorAt && (!h.lastCollectAt || new Date(h.lastErrorAt) > new Date(h.lastCollectAt));
   el.classList.toggle("ok", Boolean(ok) && !failedLater);
   el.classList.toggle("warn", Boolean(failedLater));

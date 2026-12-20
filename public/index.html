@@ -23,10 +23,10 @@
 
     <div class="side-status">
       <div class="nav-lbl">수집 상태</div>
-      <span id="health" class="pill" data-tip="'정상'이면 15분마다 KISA 공지를 자동으로 수집하고 있습니다.">연결 확인 중</span>
+      <span id="health" class="pill" data-tip="'정상'이면 5분마다 KISA 공지를 자동으로 수집하고 있습니다.">연결 확인 중</span>
       <span id="lastCollect" class="pill" data-tip="KISA 보안공지를 마지막으로 수집(연결)한 시각입니다.">마지막 수집
 -</span>
-      <button id="collect" data-tip="15분 주기를 기다리지 않고 지금 KISA 공지를 수집합니다.">↻ 지금 수집</button>
+      <button id="collect" data-tip="5분 주기를 기다리지 않고 지금 KISA 공지를 수집합니다.">↻ 지금 수집</button>
     </div>
 
     <div class="side-foot">
@@ -34,7 +34,7 @@
         <button id="help" class="ghost light" data-tip="사용 방법 안내를 다시 봅니다.">? 사용 안내</button>
         <button id="openChangelog" class="ghost light" data-tip="언제 무엇이 바뀌었는지 패치노트를 봅니다.">패치노트<span id="clDot" class="cl-dot" hidden>NEW</span></button>
       </div>
-      <footer>KISA 보호나라 RSS · 15분 주기<br>제작자 : borayeon · <a href="https://github.com/borayeon/security-watch" target="_blank" rel="noopener">GitHub</a></footer>
+      <footer>KISA 보호나라 RSS · <span id="pollFoot">5분 주기</span><br>제작자 : borayeon · <a href="https://github.com/borayeon/security-watch" target="_blank" rel="noopener">GitHub</a></footer>
     </div>
   </aside>
 

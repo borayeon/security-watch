@@ -283,7 +283,18 @@ function codeStampNow() {
   return Math.floor(max);
 }
 const codeStamp = codeStampNow();
+// 수집 주기: 기본 5분. "*/N * * * *" 형태면 다음 수집 시각을 계산해 화면에 보여 줌
+const POLL_CRON = process.env.POLL_CRON || "*/5 * * * *";
+const pollEveryMin = Number(POLL_CRON.match(/^\*\/(\d+) \* \* \* \*$/)?.[1]) || (POLL_CRON === "* * * * *" ? 1 : 0);
+function nextCollectAt(now = new Date()) {
+  if (!pollEveryMin) return "";
+  const d = new Date(now); d.setSeconds(0, 0);
+  d.setMinutes(Math.floor(d.getMinutes() / pollEveryMin) * pollEveryMin + pollEveryMin);
+  return d.toISOString();
+}
 app.get("/api/health", (_req, res) => res.json({
+  pollEveryMin,
+  nextCollectAt: nextCollectAt(),
   ok: true,
   codeStamp,
   collecting,
@@ -497,7 +508,7 @@ async function start() {
   recomputeSeverities();
   const server = app.listen(port, host, () => {
     console.log(`Security Watch: http://${host}:${port}`);
-    console.log(`RSS 주기: ${process.env.POLL_CRON || "*/15 * * * *"}`);
+    console.log(`RSS 주기: ${POLL_CRON}`);
     runCollection().catch(error => console.error("[RSS] 최초 수집 실패:", error.message));
     // 처음 한 번: 설치 전 공지(기본 최근 90일)를 게시판 목록에서 가져옴
     if (getMeta("backfill_done") !== "true") {
@@ -517,7 +528,7 @@ async function start() {
     process.exit(1);
   });
 
-  const task = cron.schedule(process.env.POLL_CRON || "*/15 * * * *", () => {
+  const task = cron.schedule(POLL_CRON, () => {
     runCollection().catch(error => console.error("[RSS] 정기 수집 실패:", error.message));
   });
 
