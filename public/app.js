@@ -247,7 +247,12 @@ async function openMail() {
   for (const k of ["host", "port", "user", "from", "to"]) $("mail_" + k).value = m[k] || "";
   $("mail_secure").checked = !!m.secure;
   $("mail_pass").value = ""; $("mail_pass").placeholder = m.hasPass ? "(저장됨 · 바꿀 때만 입력)" : "앱 비밀번호";
-  $("mailState").textContent = m.configured ? (m.source === "env" ? "현재 .env 설정으로 발송 중입니다. 여기서 저장하면 화면 설정이 우선합니다." : "설정됨") : "아직 설정되지 않았습니다.";
+  const state = [m.configured ? (m.source === "env" ? "현재 .env 설정으로 발송 중입니다. 여기서 저장하면 화면 설정이 우선합니다." : "설정됨") : "아직 설정되지 않았습니다."];
+  if (m.encrypted) state.push(`🔒 비밀번호는 ${m.backend}로 암호화해 저장했습니다. 이 PC의 이 Windows 계정에서만 풀 수 있습니다.`);
+  else state.push(`🔒 비밀번호는 저장할 때 ${m.backend}로 암호화됩니다.`);
+  if (m.passError) state.push("⚠ " + m.passError);
+  if (m.envPlainPass) state.push("⚠ .env의 SMTP_PASS에 비밀번호가 평문으로 있습니다. 여기서 비밀번호를 저장한 뒤 .env에서 SMTP_PASS 줄을 지워 주세요.");
+  $("mailState").innerHTML = state.map(x => `<div>${esc(x)}</div>`).join("");
   $("mailModal").showModal();
 }
 const MAIL_PRESETS = { gmail: ["smtp.gmail.com", 465, true], naver: ["smtp.naver.com", 465, true], outlook: ["smtp.office365.com", 587, false] };

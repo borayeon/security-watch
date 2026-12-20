@@ -532,3 +532,24 @@ test("보안: 점검·설치 스크립트에 이름으로 명령을 끼워 넣�
   assert.equal(getSystems()[0].name, "줄 바꿈");
   assert.equal(getSystems()[0].techs[0].name, "a  b");
 });
+
+test("보안: 메일 비밀번호는 암호화해서만 저장하고, 예전 평문 설정은 자동 변환", async () => {
+  const { saveMail, mailConfig, mailPublic } = await import("../src/settings.js");
+  const { protect, unprotect } = await import("../src/secret.js");
+  const file = path.join(tmpDir, "data", "settings.json");
+  saveMail({ host: "smtp.example.test", port: "465", secure: true, user: "u", pass: "S3cret!한글", from: "a@b.c", to: "x@y.z" });
+  const raw = fs.readFileSync(file, "utf8");
+  assert.ok(!raw.includes("S3cret"), "파일에 평문 비밀번호가 없음");
+  assert.match(JSON.parse(raw).mail.passEnc, /^(dpapi|aes):/);
+  assert.equal(mailConfig().pass, "S3cret!한글");
+  assert.equal(mailPublic().encrypted, true);
+  assert.equal(mailPublic().pass, undefined, "화면으로 비밀번호를 보내지 않음");
+  // 비밀번호 칸을 비워 저장하면 기존 비밀번호 유지
+  saveMail({ host: "smtp.example.test", port: "465", secure: true, user: "u", pass: "", from: "a@b.c", to: "x@y.z" });
+  assert.equal(mailConfig().pass, "S3cret!한글");
+  // 암호문이 바뀌면 풀리지 않음 (조작 감지)
+  const enc = protect("abc");
+  assert.equal(unprotect(enc), "abc");
+  assert.throws(() => unprotect(enc.slice(0, -6) + "AAAAAA"));
+  fs.unlinkSync(file);
+});

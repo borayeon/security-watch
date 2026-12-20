@@ -6,6 +6,7 @@ import { mailConfig, mailConfigured } from "./settings.js";
 function configured() { return mailConfigured(); }
 function transport() {
   const c = mailConfig();
+  if (c.passError) throw new Error(c.passError);
   return nodemailer.createTransport({ host: c.host, port: c.port, secure: c.secure, auth: c.user ? { user: c.user, pass: c.pass } : undefined });
 }
 const recipients = () => mailConfig().to.split(",").map(x => x.trim()).filter(Boolean);
