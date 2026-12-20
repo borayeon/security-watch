@@ -1107,7 +1107,7 @@ mark.kw { background: #dbeafe; color: #1e40af; font-weight: 600; border-radius: 
 
 /* 패치노트 */
 .side-btns { display: flex; gap: 6px; }
-.side-btns > button { flex: 1; position: relative; }
+.side-btns > button { flex: 1; position: relative; min-width: 0; padding-left: 6px; padding-right: 6px; white-space: nowrap; }
 .cl-dot { margin-left: 5px; font-size: 9.5px; font-weight: 700; background: var(--danger); color: #fff; border-radius: 999px; padding: 1px 5px; vertical-align: 1px; }
 .changelog { max-height: 70vh; overflow: auto; font-size: 13px; line-height: 1.6; padding-right: 4px; }
 .changelog .cl-date { font-size: 15px; margin: 14px 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }

@@ -45,7 +45,8 @@ const seaConfig = {
     "public/index.html": path.join(root, "public", "index.html"),
     "public/app.js": path.join(root, "public", "app.js"),
     "public/version-guide.js": path.join(root, "public", "version-guide.js"),
-    "public/style.css": path.join(root, "public", "style.css")
+    "public/style.css": path.join(root, "public", "style.css"),
+    "public/favicon.svg": path.join(root, "public", "favicon.svg")
   }
 };
 const seaConfigFile = path.join(buildDir, "sea-config.json");
@@ -78,6 +79,8 @@ execFileSync(csc, [
   "/target:winexe",
   `/out:${builtExe}`,
   `/resource:${serverGz},server.exe.gz`,
+  `/win32icon:${path.join(root, "assets", "icon.ico")}`,
+  `/resource:${path.join(root, "assets", "icon.ico")},app.ico`,
   "/r:System.Windows.Forms.dll",
   "/r:System.Drawing.dll",
   path.join(root, "scripts", "TrayLauncher.cs")

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -724,16 +724,29 @@ namespace SecurityWatchLauncher
             catch { }
         }
 
+        // 프로그램 아이콘(파란 방패) 위에 상태 점: 구동 중이면 아이콘 그대로, 중지되면 오른쪽 아래 빨간 점
         private static Icon CreateStatusIcon(Color dotColor)
         {
+            Bitmap baseBmp = null;
+            try
+            {
+                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ico"))
+                {
+                    if (stream != null) using (var ico = new Icon(stream, 32, 32)) baseBmp = ico.ToBitmap();
+                }
+            }
+            catch { baseBmp = null; }
             using (var bmp = new Bitmap(32, 32))
             using (var g = Graphics.FromImage(bmp))
-            using (var bg = new SolidBrush(Color.FromArgb(16, 27, 50)))
-            using (var fg = new SolidBrush(dotColor))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillEllipse(bg, 1, 1, 30, 30);
-                g.FillEllipse(fg, 7, 7, 18, 18);
+                if (baseBmp != null) { g.DrawImage(baseBmp, 0, 0, 32, 32); baseBmp.Dispose(); }
+                else using (var bg = new SolidBrush(Color.FromArgb(37, 99, 235))) g.FillEllipse(bg, 1, 1, 30, 30);
+                if (dotColor.R > dotColor.G)
+                {
+                    using (var ring = new SolidBrush(Color.White)) g.FillEllipse(ring, 17, 17, 15, 15);
+                    using (var fg = new SolidBrush(dotColor)) g.FillEllipse(fg, 19, 19, 11, 11);
+                }
                 return Icon.FromHandle(bmp.GetHicon());
             }
         }

@@ -56,12 +56,22 @@ function Stop-Server {
 function Open-Dashboard {
   try { Start-Process "msedge" -ArgumentList "--app=$url" } catch { Start-Process $url }
 }
+# 프로그램 아이콘(assets\icon.ico, 파란 방패) 위에 상태 점: 중지되면 오른쪽 아래 빨간 점
 function New-StatusIcon($color) {
   $bmp = New-Object System.Drawing.Bitmap 32, 32
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.SmoothingMode = "AntiAlias"
-  $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(16, 27, 50))), 1, 1, 30, 30)
-  $g.FillEllipse((New-Object System.Drawing.SolidBrush $color), 7, 7, 18, 18)
+  $icoPath = Join-Path $root "assets\icon.ico"
+  if (Test-Path $icoPath) {
+    $ico = New-Object System.Drawing.Icon($icoPath, 32, 32)
+    $g.DrawImage($ico.ToBitmap(), 0, 0, 32, 32); $ico.Dispose()
+  } else {
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(37, 99, 235))), 1, 1, 30, 30)
+  }
+  if ($color.R -gt $color.G) {
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)), 17, 17, 15, 15)
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush $color), 19, 19, 11, 11)
+  }
   $g.Dispose()
   [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
