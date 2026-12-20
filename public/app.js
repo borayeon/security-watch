@@ -85,13 +85,103 @@ async function api(url, options = {}) {
 
 /* ───────── 탭 ───────── */
 function showTab(name) {
-  if (!["issues", "systems", "posts"].includes(name)) name = "issues";
+  if (!["issues", "systems", "posts", "ledger"].includes(name)) name = "issues";
   $$(".tab").forEach(s => s.hidden = s.id !== `tab-${name}`);
   $$("[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   history.replaceState(null, "", `#${name}`);
 }
 $$("[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+
+/* ───────── 버전 대장 ───────── */
+const VLOG_SRC = { manual: "직접 입력", collect: "자동 수집", import: "일괄 등록", update: "업데이트 완료", undo: "업데이트 취소" };
+let ledgerSort = { key: "system", dir: 1 };
+const ledgerOpen = new Set();
+function ledgerRows() {
+  const rows = [];
+  for (const s of data || []) for (const t of s.techs || []) {
+    // 버전 대장 도입 전의 '업데이트 완료' 기록도 이력으로 보여 줌
+    const log = t.versionLog?.length ? t.versionLog : (t.history || []).map(h => ({ at: h.at, from: h.from, to: h.to, source: "update" }));
+    const lastAt = log.at(-1)?.at || t.updatedAt || "";
+    const imp = impactCounts(t.posts || []);
+    let state, kind;
+    if (t.issue) { const a = actionOf(t); state = a.label; kind = a.kind; }
+    else if (!t.currentVersion) { state = "버전 입력 필요"; kind = "nover"; }
+    else { state = "이상 없음"; kind = "ok"; }
+    rows.push({ s, t, log, lastAt, vuln: imp.vulnerable, open: (t.posts || []).length, state, kind,
+      target: t.needsUpdate ? t.effectiveTarget : "" });
+  }
+  return rows;
+}
+function ledgerFiltered() {
+  const q = ($("ledgerSearch")?.value || "").trim().toLowerCase();
+  const f = $("ledgerFilter")?.value || "all";
+  const since = Date.now() - 30 * 86400000;
+  let rows = ledgerRows().filter(r => {
+    if (q && ![r.s.name, r.t.name, r.t.currentVersion, r.target, ...(r.t.aliases || [])].join(" ").toLowerCase().includes(q)) return false;
+    if (f === "update") return r.kind === "update";
+    if (f === "vuln") return r.vuln > 0;
+    if (f === "nover") return r.kind === "nover";
+    if (f === "ok") return r.kind === "ok" || r.kind === "patched";
+    if (f === "recent") return r.log.some(e => new Date(e.at).getTime() >= since);
+    return true;
+  });
+  const { key, dir } = ledgerSort;
+  const val = (r) => ({ system: r.s.name, tech: r.t.name, cur: r.t.currentVersion || "", target: r.target, state: r.state, vuln: r.vuln, open: r.open, last: r.lastAt })[key];
+  rows.sort((a, b) => {
+    const x = val(a), y = val(b);
+    const c = typeof x === "number" ? x - y : String(x).localeCompare(String(y), "ko", { numeric: true });
+    return c * dir || a.s.name.localeCompare(b.s.name, "ko") || a.t.name.localeCompare(b.t.name, "ko");
+  });
+  return rows;
+}
+function renderLedger() {
+  const el = $("ledger"); if (!el) return;
+  const all = ledgerRows().length;
+  const rows = ledgerFiltered();
+  $("ledgerCount").textContent = rows.length === all ? `${all}개 기술` : `${rows.length} / ${all}개 기술`;
+  if (!all) { el.innerHTML = `<div class="empty">등록된 기술이 없습니다. <a href="#systems" data-goto="systems">시스템 관리</a>에서 먼저 등록하세요.</div>`; return; }
+  const th = (k, label, tip = "") => `<th data-lsort="${k}" class="${ledgerSort.key === k ? "on" : ""}"${tip ? ` data-tip="${esc(tip)}"` : ""}>${label}${ledgerSort.key === k ? (ledgerSort.dir > 0 ? " ▴" : " ▾") : ""}</th>`;
+  const stCls = { update: "st-update", nover: "st-nover", patched: "st-patched", check: "st-check", ok: "st-ok" };
+  el.innerHTML = `<table class="ledger"><thead><tr>
+    ${th("system", "시스템")}${th("tech", "기술")}${th("cur", "현재 버전")}${th("target", "업데이트할 버전", "미처리 KISA 공지로 자동 계산한 버전 (직접 지정한 값이 있으면 그 값)")}
+    ${th("state", "상태")}${th("vuln", "취약 공지", "현재 버전이 영향 범위에 들어가는 미처리 공지 수")}${th("last", "마지막 변경")}<th>이력</th>
+  </tr></thead><tbody>${rows.map(r => {
+    const key = `${r.s.id}|${r.t.id}`;
+    const isOpen = ledgerOpen.has(key);
+    const hist = isOpen ? `<tr class="ledger-hist"><td colspan="8">${r.log.length
+      ? `<ol>${[...r.log].reverse().map(e => `<li><span class="muted">${esc(fmtDateTime(e.at))}</span> <b>${esc(e.from || "(없음)")} → ${esc(e.to || "(없음)")}</b> <span class="src-tag">${esc(VLOG_SRC[e.source] || e.source || "")}</span></li>`).join("")}</ol>`
+      : `<span class="muted">아직 기록된 버전 변경이 없습니다. 이제부터 현재 버전을 바꾸면 자동으로 기록됩니다.</span>`}</td></tr>` : "";
+    return `<tr>
+      <td><a href="#systems" data-open="${esc(r.s.id)}">${esc(r.s.name)}</a></td>
+      <td><b>${esc(r.t.name)}</b></td>
+      <td class="mono">${r.t.currentVersion ? esc(r.t.currentVersion) : `<span class="muted">미입력</span>`}</td>
+      <td class="mono">${r.target ? `<b class="tgt">${esc(r.target)}</b>` : `<span class="muted">-</span>`}</td>
+      <td><span class="state ${stCls[r.kind] || ""}">${esc(r.state)}</span></td>
+      <td class="num">${r.vuln ? `<span class="imp-sum imp-bad">${r.vuln}</span>` : `<span class="muted">0</span>`}${r.open > r.vuln ? `<span class="muted small-note"> / ${r.open}</span>` : ""}</td>
+      <td>${r.lastAt ? esc(fmtDate(r.lastAt)) : `<span class="muted">-</span>`}</td>
+      <td><button class="ghost small" data-lhist="${esc(key)}">${r.log.length}건 ${isOpen ? "▴" : "▾"}</button></td>
+    </tr>${hist}`;
+  }).join("")}</tbody></table>`;
+}
+function ledgerCsv() {
+  const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [["시스템", "기술", "현재 버전", "업데이트할 버전", "상태", "취약 공지", "미처리 공지", "마지막 변경", "변경 이력"].map(q).join(",")];
+  for (const r of ledgerFiltered()) {
+    const hist = r.log.map(e => `${toDateVal(e.at)} ${e.from || "(없음)"}→${e.to || "(없음)"} (${VLOG_SRC[e.source] || e.source})`).join(" | ");
+    lines.push([r.s.name, r.t.name, r.t.currentVersion, r.target, r.state, r.vuln, r.open, toDateVal(r.lastAt), hist].map(q).join(","));
+  }
+  downloadFile(`version-ledger-${todayStr()}.csv`, "\ufeff" + lines.join("\r\n"), "text/csv;charset=utf-8");
+}
+$("ledgerSearch").addEventListener("input", renderLedger);
+$("ledgerFilter").addEventListener("change", renderLedger);
+$("ledgerCsv").addEventListener("click", ledgerCsv);
+$("ledger").addEventListener("click", (e) => {
+  const s = e.target.closest("[data-lsort]");
+  if (s) { const k = s.dataset.lsort; ledgerSort = { key: k, dir: ledgerSort.key === k ? -ledgerSort.dir : (["vuln", "open", "last"].includes(k) ? -1 : 1) }; renderLedger(); return; }
+  const h = e.target.closest("[data-lhist]");
+  if (h) { const k = h.dataset.lhist; ledgerOpen.has(k) ? ledgerOpen.delete(k) : ledgerOpen.add(k); renderLedger(); }
+});
 
 /* ───────── 데이터 ───────── */
 function fmtTime(d = new Date()) {
@@ -167,7 +257,7 @@ function applyServerSystems(next, { forceRender = false, refreshedAt } = {}) {
   data = next;
   markRefreshed(refreshedAt || new Date());
   if (!dirty && (changed || forceRender)) { edit = structuredClone(data); renderSystems(); }
-  if (changed || forceRender) renderIssues();
+  if (changed || forceRender) { renderIssues(); renderLedger(); }
 }
 async function loadSystems(forceRender = false) {
   applyServerSystems(await api("/api/systems"), { forceRender });
@@ -996,7 +1086,7 @@ $("verCancel").addEventListener("click", () => $("verModal").close());
 $("verApply").addEventListener("click", () => {
   const s = edit[verSi];
   if (!s || !verChanges.length) return;
-  for (const c of verChanges) s.techs[c.ti].currentVersion = c.to;
+  for (const c of verChanges) Object.assign(s.techs[c.ti], { currentVersion: c.to, versionSource: "collect" });
   $("verModal").close();
   open.add(s.id);
   renderSystems();
@@ -1274,7 +1364,8 @@ $("applyImport").addEventListener("click", () => {
       currentVersion: (it.currentVersion || "").trim(),
       targetVersion: "",
       advisoryLink: it.advisoryLink || "",
-      updatedAt: ""
+      updatedAt: "",
+      versionSource: "import"
     });
     added++;
   });
@@ -1389,7 +1480,8 @@ $("csvFile").addEventListener("change", async () => {
     const fields = {
       currentVersion: get(r, col.cur),
       targetVersion: get(r, col.target),
-      advisoryLink: safeUrl(link) ? link : ""
+      advisoryLink: safeUrl(link) ? link : "",
+      versionSource: "import"
     };
     let tech = sys.techs.find(t => (t.name || "").trim().toLowerCase() === techName.toLowerCase());
     if (tech) {

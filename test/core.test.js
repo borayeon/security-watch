@@ -435,3 +435,25 @@ test("versions: 공지별 영향 판정 (취약 / 해당 없음 / 확인 필요)
   const only26 = { extracted_versions: [{ product: "Node.js", affected: "26.0.0 이상 26.15.1 미만", fixed: "26.15.1 이상" }] };
   assert.equal(impactVerdict({ name: "Node.js", currentVersion: "22.13.0" }, only26).verdict, "safe");
 });
+
+test("systems: 현재 버전 변경 이력 자동 기록 (버전 대장)", async () => {
+  const { logVersionChange } = await import("../src/systems.js");
+  saveSystems([{ id: "s-l", name: "대장", techs: [{ id: "t-l", name: "nginx", currentVersion: "1.24.0" }] }]);
+  let t = getSystems()[0].techs[0];
+  assert.deepEqual(t.versionLog.map(e => [e.from, e.to, e.source]), [["", "1.24.0", "manual"]]);
+  // 자동 저장으로 입력 중간값이 연달아 저장되면 하나로 합침
+  saveSystems([{ id: "s-l", name: "대장", techs: [{ id: "t-l", name: "nginx", currentVersion: "1.26" }] }]);
+  saveSystems([{ id: "s-l", name: "대장", techs: [{ id: "t-l", name: "nginx", currentVersion: "1.26.0" }] }]);
+  t = getSystems()[0].techs[0];
+  assert.deepEqual(t.versionLog.map(e => [e.from, e.to]), [["", "1.26.0"]]);
+  // 출처가 다르면 따로 기록, 버전이 같으면 기록하지 않음
+  saveSystems([{ id: "s-l", name: "대장", techs: [{ id: "t-l", name: "nginx", currentVersion: "1.26.3", versionSource: "collect" }] }]);
+  saveSystems([{ id: "s-l", name: "대장", techs: [{ id: "t-l", name: "nginx", currentVersion: "1.26.3" }] }]);
+  completeUpdate("s-l", "t-l", "2026-12-20", "1.28.0", []);
+  t = getSystems()[0].techs[0];
+  assert.deepEqual(t.versionLog.map(e => [e.from, e.to, e.source]),
+    [["", "1.26.0", "manual"], ["1.26.0", "1.26.3", "collect"], ["1.26.3", "1.28.0", "update"]]);
+  // 원래 값으로 되돌린 입력은 기록이 사라짐
+  const log = logVersionChange([{ at: new Date().toISOString(), from: "1.0", to: "1.1", source: "manual" }], "1.1", "1.0", "manual");
+  assert.deepEqual(log, []);
+});

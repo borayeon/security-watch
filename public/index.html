@@ -16,6 +16,7 @@
       <div class="nav-lbl">모니터링</div>
       <button data-tab="issues" data-tip="조치가 필요한 시스템과 기술만 모아 봅니다."><span class="nav-ico">◆</span>이슈 현황 <span id="issueBadge" class="count"></span></button>
       <button data-tab="posts" data-tip="수집된 KISA 보호나라 보안공지 전체 목록입니다. 숫자는 아직 처리하지 않은 관련 공지 수입니다."><span class="nav-ico">▤</span>보안공지 <span id="postBadge" class="count"></span></button>
+      <button data-tab="ledger" data-tip="모든 시스템의 기술과 버전을 한 표로 봅니다. 버전이 언제 어떻게 바뀌었는지 이력도 남습니다."><span class="nav-ico">☰</span>버전 대장</button>
       <div class="nav-lbl">설정</div>
       <button data-tab="systems" data-tip="시스템을 만들고 그 안에 사용 중인 기술과 버전을 기록합니다."><span class="nav-ico">⚙</span>시스템 관리</button>
     </nav>
@@ -152,6 +153,27 @@
       <div id="statusChips" class="status-chips" role="tablist" aria-label="처리 상태"></div>
       <div id="relNotice" class="rel-notice" hidden></div>
       <div id="posts" class="card list"></div>
+    </section>
+
+    <!-- 버전 대장 -->
+    <section id="tab-ledger" class="tab" hidden>
+      <div class="page-head">
+        <div><h2>버전 대장</h2><p>사내 모든 시스템의 기술·버전을 한 곳에서 봅니다. 현재 버전이 바뀔 때마다 언제, 무엇에서 무엇으로, 어떻게 바뀌었는지 자동으로 기록됩니다.</p></div>
+        <div class="btns"><button id="ledgerCsv" class="secondary" data-tip="지금 보이는 표를 CSV(엑셀)로 받습니다. 변경 이력도 함께 담깁니다.">CSV 내보내기</button></div>
+      </div>
+      <div class="filter-bar card">
+        <input id="ledgerSearch" placeholder="🔍 시스템 · 기술 · 버전 검색">
+        <select id="ledgerFilter" data-tip="상태별로 추립니다.">
+          <option value="all">모든 항목</option>
+          <option value="update">업데이트 필요</option>
+          <option value="vuln">취약 공지 있음</option>
+          <option value="nover">버전 미입력 · 형식 확인</option>
+          <option value="ok">이상 없음</option>
+          <option value="recent">최근 30일 변경</option>
+        </select>
+        <span id="ledgerCount" class="muted post-count"></span>
+      </div>
+      <div id="ledger" class="card ledger-wrap"></div>
     </section>
 
     <!-- 시스템 관리 -->

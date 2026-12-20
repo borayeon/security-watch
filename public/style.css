@@ -1126,3 +1126,20 @@ mark.kw { background: #dbeafe; color: #1e40af; font-weight: 600; border-radius: 
 .imp-unk { background: #f1f5f9; color: #475569; }
 .imp-sums { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 2px; }
 .imp-sum { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; font-weight: 600; }
+
+/* 버전 대장 */
+.ledger-wrap { padding: 0; overflow-x: auto; }
+table.ledger { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.ledger th { text-align: left; font-weight: 600; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--line, #e5e7eb); cursor: pointer; white-space: nowrap; user-select: none; position: sticky; top: 0; background: var(--card, #fff); }
+table.ledger th.on { color: inherit; }
+table.ledger td { padding: 9px 12px; border-bottom: 1px solid var(--line, #eef0f3); vertical-align: middle; }
+table.ledger tbody tr:hover td { background: rgba(37, 99, 235, .03); }
+table.ledger td.mono { font-family: Consolas, monospace; }
+table.ledger td.num { white-space: nowrap; }
+table.ledger .tgt { color: #c2410c; }
+table.ledger .state.st-ok { background: #dcfce7; color: #166534; }
+tr.ledger-hist td { background: #f8fafc; }
+tr.ledger-hist ol { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+table.ledger td, table.ledger .state { white-space: nowrap; }
+table.ledger td:first-child a { color: inherit; }
+#ledgerSearch { min-width: 260px; }

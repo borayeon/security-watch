@@ -47,6 +47,10 @@ export function saveSystems(list) {
       if (t.updatedAt !== undefined && nextUpdated !== (prev.updatedAt || "") && history.length && nextUpdated) {
         history[history.length - 1].at = nextUpdated;
       }
+      const source = ["collect", "import"].includes(t.versionSource) ? t.versionSource : "manual";
+      const versionLog = prev.id
+        ? logVersionChange(prev.versionLog, prev.currentVersion, t.currentVersion, source)
+        : logVersionChange([], "", t.currentVersion, source);
       return {
         id: str(t.id) || `tech-${Date.now()}-${i}-${j}`,
         name: techName,
@@ -56,6 +60,7 @@ export function saveSystems(list) {
         advisoryLink: str(t.advisoryLink),
         updatedAt: nextUpdated,
         history,
+        versionLog,
         // 시스템·기술별 공지 처리 기록 (서버에서만 변경, 화면 저장으로는 덮어쓰지 않음)
         acks: { ...(prev.acks || {}) }
       };
@@ -64,6 +69,24 @@ export function saveSystems(list) {
   });
   write(out);
   return out;
+}
+
+// 현재 버전 변경 이력 (버전 대장용). 자동 저장으로 입력 중간값이 쌓이지 않도록
+// 같은 출처의 변경이 2분 안에 이어지면 하나로 합침
+const VLOG_MAX = 100, VLOG_MERGE_MS = 2 * 60 * 1000;
+export function logVersionChange(log, from, to, source, at = new Date().toISOString()) {
+  const out = (Array.isArray(log) ? log : []).map(e => ({ ...e }));
+  from = str(from); to = str(to);
+  if (from === to) return out;
+  const last = out.at(-1);
+  if (last && last.source === source && source !== "update" && last.to === from &&
+      Date.now() - new Date(last.at).getTime() < VLOG_MERGE_MS) {
+    last.to = to; last.at = at;
+    if (str(last.from) === to) out.pop(); // 원래대로 되돌렸으면 기록 없음
+  } else {
+    out.push({ at, from, to, source });
+  }
+  return out.slice(-VLOG_MAX);
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -91,6 +114,7 @@ export function completeUpdate(systemId, techId, actionDate, target, ackIds = []
   }];
   tech.acks = { ...(tech.acks || {}) };
   for (const id of acked) tech.acks[id] = { status: "done", at, by: "update", prev: prev[id] || "" };
+  tech.versionLog = logVersionChange(tech.versionLog, tech.currentVersion, to, "update");
   tech.currentVersion = to;
   tech.targetVersion = "";
   tech.updatedAt = at;
@@ -106,6 +130,7 @@ export function undoUpdate(systemId, techId) {
   if (!last) throw new Error("되돌릴 업데이트 이력이 없습니다.");
   if (str(last.to) !== str(tech.currentVersion)) throw new Error("현재 버전이 마지막 업데이트 이후 바뀌어 되돌릴 수 없습니다.");
   tech.history = tech.history.slice(0, -1);
+  tech.versionLog = logVersionChange(tech.versionLog, tech.currentVersion, last.from || "", "undo");
   tech.currentVersion = last.from || "";
   tech.targetVersion = last.prevTarget || "";
   tech.updatedAt = last.prevUpdatedAt ?? (tech.history.at(-1)?.at || "");
