@@ -37,6 +37,7 @@
         <button id="openChangelog" class="ghost light" data-tip="언제 무엇이 바뀌었는지 패치노트를 봅니다.">패치노트<span id="clDot" class="cl-dot" hidden>NEW</span></button>
       </div>
       <span id="editionPill" class="edition-pill">1단계 · 단독</span>
+      <span id="sharedPill" class="edition-pill shared-pill" hidden>공용 폴더</span>
       <footer>KISA 보호나라 RSS · <span id="pollFoot">5분 주기</span><br>제작자 : borayeon · <a href="https://github.com/borayeon/security-watch" target="_blank" rel="noopener">GitHub</a></footer>
     </div>
   </aside>
@@ -197,6 +198,16 @@
             </div>
           </div>
           <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
+          <div class="menu">
+            <button type="button" class="ghost bordered" data-menu data-tip="시스템·처리 기록·공지 상태를 파일 하나로 내보내거나 가져옵니다. PC를 옮길 때 쓰세요.">백업 ▾</button>
+            <div class="menu-pop" hidden>
+              <button id="backupExport" class="menu-item" data-tip="시스템·기술·처리 기록, 공지별 상태와 조치일, 화면 설정을 파일 하나(.json)로 받습니다. 메일 비밀번호는 넣지 않습니다.">백업 파일 받기</button>
+              <button id="backupImport" class="menu-item" data-tip="백업 파일로 지금 데이터를 바꿉니다. 바꾸기 전 데이터는 data/backups 폴더에 자동으로 저장됩니다.">백업 파일 가져오기</button>
+              <div class="menu-sep">자동 백업</div>
+              <div id="backupInfo" class="menu-note muted">매일 한 번 data/backups 폴더에 자동 저장 (최근 14일)</div>
+            </div>
+          </div>
+          <input type="file" id="backupFile" accept=".json,application/json" hidden>
           <button id="addSys" class="secondary" data-tip="새 시스템(서버, 클라우드, 장비 등)을 추가합니다.">+ 시스템 추가</button>
           <button id="saveSys" class="save-state" data-state="idle" data-tip="시스템 관리의 변경 내용은 자동으로 저장됩니다. 눌러서 바로 저장할 수도 있습니다.">✓ 자동 저장됨</button>
         </div>
@@ -318,6 +329,15 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
         <li>프로그램 폴더(<code>data</code>, <code>config</code>, <code>logs</code>)는 다른 사용자가 열 수 없는 곳에 두세요.</li>
       </ul>
     </div>
+    <div class="sec-box sec-shared" id="secShared">
+      <b>공용 폴더에 두고 팀원이 함께 쓸 때 (공용 폴더 모드)</b>
+      <ul>
+        <li>공유 폴더 권한은 <b>보안 담당 팀원에게만</b> 주세요. 폴더를 열 수 있는 사람은 시스템 목록·버전·취약 현황을 모두 볼 수 있고, 대시보드에는 로그인이 없어 누구나 상태를 바꿀 수 있습니다. "Everyone"·"Domain Users" 같은 넓은 그룹에는 주지 마세요.</li>
+        <li>누가 무엇을 바꿨는지는 Windows 계정 이름으로 남지만, 막아 주지는 않습니다.</li>
+        <li>메일 비밀번호는 공용 폴더가 아니라 <b>각자 PC</b>에만 암호화해 저장됩니다. 알림 메일은 <b>메일 설정</b>에서 지정한 한 PC만 보냅니다.</li>
+        <li>각자 PC의 대시보드는 그 PC 안(127.0.0.1)에서만 열립니다. 공용 폴더라고 <code>HOST</code>를 바꾸지 마세요.</li>
+      </ul>
+    </div>
     <div class="sec-editions">
       <div class="sec-ed" data-sec-ed="1"><b>1단계 · 단독</b><p>대시보드는 이 PC 안(127.0.0.1)에서만 열립니다. <code>.env</code>의 <code>HOST</code>를 바꿔 밖으로 열지 마세요. 로그인이 없어 같은 네트워크의 누구나 접속할 수 있게 됩니다.</p></div>
       <div class="sec-ed" data-sec-ed="2"><b>2단계 · 사이트별</b><p>1단계 주의사항에 더해, 매일 이 PC에서 버전 확인 명령을 실행합니다. 네트워크로는 아무것도 받지 않습니다. 버전이 낮아지거나 메이저 버전이 바뀐 결과는 자동 반영하지 않고 <b>버전 변경 확인</b>으로 보류하니 직접 확인해 주세요.</p></div>
@@ -350,6 +370,10 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <label>비밀번호<input id="mail_pass" type="password" autocomplete="new-password"></label>
       <label>보내는 사람<input id="mail_from" placeholder="비우면 계정과 같음"></label>
       <label>받는 사람 (쉼표로 여러 명)<input id="mail_to" placeholder="security@company.com"></label>
+    </div>
+    <div id="mailSenderBox" class="mail-sender" hidden>
+      <label class="chk"><input type="checkbox" id="mail_sender"> 팀 알림 메일을 이 PC에서 보냅니다</label>
+      <div id="mailSenderNote" class="muted"></div>
     </div>
     <p id="mailState" class="muted"></p>
     <div class="modal-btns">

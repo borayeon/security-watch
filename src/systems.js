@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import sea from "node:sea";
+import crypto from "node:crypto";
 import { appHome, codeRoot, isSea, writeFileAtomic } from "./paths.js";
+import { withLock, actor } from "./shared.js";
 
 const file = process.env.SYSTEMS_FILE ? path.resolve(process.env.SYSTEMS_FILE) : path.join(appHome, "config", "systems.json");
 const exampleFile = fs.existsSync(path.join(appHome, "config", "systems.example.json"))
@@ -24,14 +26,88 @@ export function getSystems() {
       return [];
     }
   }
-  return JSON.parse(fs.readFileSync(file, "utf8"));
+  const text = fs.readFileSync(file, "utf8");
+  const list = JSON.parse(text);
+  remember(text);
+  return list;
+}
+
+/* ───────── 공용 모드: 동시 편집 합치기 ───────── */
+// 파일 내용별 판(rev)을 기억해 두었다가, 화면이 보낸 저장이 어느 판을 고친 것인지 보고
+// 그 사이 다른 사람이 바꾼 부분은 살리고 내가 바꾼 부분만 얹음
+const snapshots = new Map(); // rev → 파일 내용
+let currentRev = "";
+const revOf = (text) => crypto.createHash("sha1").update(text).digest("hex").slice(0, 12);
+function remember(text) {
+  currentRev = revOf(text);
+  if (snapshots.has(currentRev)) return;
+  snapshots.set(currentRev, text);
+  while (snapshots.size > 40) snapshots.delete(snapshots.keys().next().value);
+}
+export const lastSystemsRev = () => currentRev;
+export function systemsRev() {
+  try { remember(fs.readFileSync(file, "utf8")); } catch {}
+  return currentRev;
+}
+
+const SYS_FIELDS = ["name"];
+const TECH_FIELDS = ["name", "aliases", "currentVersion", "targetVersion", "advisoryLink", "updatedAt", "versionSource"];
+const same = (a, b) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
+const pickChanged = (fields, mine, base, disk) => {
+  const out = { ...disk };
+  for (const f of fields) if (!same(mine[f], base[f])) out[f] = mine[f];
+  return out;
+};
+const touched = (fields, mine, base) => fields.some(f => !same(mine[f], base[f]));
+// 목록 합치기: 내 순서를 따르고, 남이 새로 추가한 것은 뒤에 붙이고, 내가 지운 것은 빼고,
+// 남이 지운 것은 내가 고치지 않았으면 같이 뺌
+function mergeList(base, disk, mine, mergeItem, changedByMe) {
+  const B = new Map(base.map(x => [x.id, x])), D = new Map(disk.map(x => [x.id, x]));
+  const out = [];
+  for (const m of mine) {
+    const b = B.get(m.id), d = D.get(m.id);
+    if (!b) out.push(m);                                  // 내가 새로 추가
+    else if (!d) { if (changedByMe(m, b)) out.push(m); }  // 남이 지움 → 내가 고쳤으면 살림
+    else out.push(mergeItem(b, d, m));
+  }
+  const mineIds = new Set(mine.map(x => x.id));
+  for (const d of disk) if (!B.has(d.id) && !mineIds.has(d.id)) out.push(d); // 남이 새로 추가
+  return out;
+}
+export function mergeSystems(base, disk, mine) {
+  const techChanged = (m, b) => touched(TECH_FIELDS, m, b);
+  const sysChanged = (m, b) => touched(SYS_FIELDS, m, b) ||
+    (m.techs || []).some(t => { const bt = (b.techs || []).find(x => x.id === t.id); return !bt || techChanged(t, bt); });
+  return mergeList(base, disk, mine, (b, d, m) => ({
+    ...pickChanged(SYS_FIELDS, m, b, d),
+    techs: mergeList(b.techs || [], d.techs || [], m.techs || [], (bt, dt, mt) => ({ ...pickChanged(TECH_FIELDS, mt, bt, dt), id: dt.id }), techChanged)
+  }), sysChanged);
+}
+// 화면 저장: baseRev(화면이 읽은 판)가 지금 파일과 다르면 합친 뒤 저장
+export function saveSystemsMerged(list, baseRev) {
+  return withLock(() => {
+    const disk = getSystems();
+    let next = list;
+    if (baseRev && baseRev !== currentRev && snapshots.has(baseRev) && Array.isArray(list)) {
+      next = mergeSystems(JSON.parse(snapshots.get(baseRev)), disk, list);
+    }
+    return saveSystemsRaw(next);
+  });
 }
 
 function write(list) {
-  writeFileAtomic(file, JSON.stringify(list, null, 2), "utf8");
+  const text = JSON.stringify(list, null, 2);
+  writeFileAtomic(file, text, "utf8");
+  remember(text);
 }
 
-export function saveSystems(list) {
+// 백업 복원: 처리 기록·이력까지 그대로 덮어씀 (형식 검사는 backup.js에서)
+function replaceSystemsRaw(list) {
+  if (!Array.isArray(list)) throw new Error("시스템 목록은 배열이어야 합니다.");
+  write(list);
+}
+
+function saveSystemsRaw(list) {
   if (!Array.isArray(list)) throw new Error("시스템 목록은 배열이어야 합니다.");
   const prevTechs = new Map(getSystems().flatMap(s => s.techs || []).map(t => [t.id, t]));
   const out = list.map((s, i) => {
@@ -85,13 +161,14 @@ export function logVersionChange(log, from, to, source, at = new Date().toISOStr
     last.to = to; last.at = at;
     if (str(last.from) === to) out.pop(); // 원래대로 되돌렸으면 기록 없음
   } else {
-    out.push({ at, from, to, source });
+    const user = actor();
+    out.push({ at, from, to, source, ...(user && { user }) });
   }
   return out.slice(-VLOG_MAX);
 }
 
 // 자동 보고 에이전트가 보낸 버전 반영 (updates: [{ techId, to }])
-export function applyReportedVersions(systemId, updates, source = "agent") {
+function applyReportedVersionsRaw(systemId, updates, source = "agent") {
   const list = getSystems();
   const sys = list.find(s => s.id === systemId);
   if (!sys) throw new Error("시스템을 찾을 수 없습니다.");
@@ -121,18 +198,19 @@ function actionAt(actionDate) {
 }
 
 // 업데이트 완료: 현재 버전 ← 업데이트할 버전, 이 버전으로 해결되는 공지(ackIds)를 '조치 완료'로 기록
-export function completeUpdate(systemId, techId, actionDate, target, ackIds = [], prev = {}) {
+function completeUpdateRaw(systemId, techId, actionDate, target, ackIds = [], prev = {}) {
   const list = getSystems();
   const tech = findTech(list, systemId, techId);
   const to = str(target) || (needsUpdate(tech) ? str(tech.targetVersion) : "");
   if (!to || to === str(tech.currentVersion)) throw new Error("업데이트할 버전이 없습니다.");
   const at = actionAt(actionDate);
+  const user = actor();
   const acked = [...new Set(ackIds.map(str).filter(Boolean))].filter(id => !tech.acks?.[id]);
   tech.history = [...(tech.history || []), {
-    from: tech.currentVersion, to, at, prevTarget: tech.targetVersion || "", prevUpdatedAt: tech.updatedAt || "", acked
+    from: tech.currentVersion, to, at, prevTarget: tech.targetVersion || "", prevUpdatedAt: tech.updatedAt || "", acked, ...(user && { user })
   }];
   tech.acks = { ...(tech.acks || {}) };
-  for (const id of acked) tech.acks[id] = { status: "done", at, by: "update", prev: prev[id] || "" };
+  for (const id of acked) tech.acks[id] = { status: "done", at, by: "update", prev: prev[id] || "", ...(user && { user }) };
   tech.versionLog = logVersionChange(tech.versionLog, tech.currentVersion, to, "update");
   tech.currentVersion = to;
   tech.targetVersion = "";
@@ -142,7 +220,7 @@ export function completeUpdate(systemId, techId, actionDate, target, ackIds = []
 }
 
 // 마지막 업데이트 완료 되돌리기: 이전 버전 복원 + 그때 정리한 공지 다시 열기
-export function undoUpdate(systemId, techId) {
+function undoUpdateRaw(systemId, techId) {
   const list = getSystems();
   const tech = findTech(list, systemId, techId);
   const last = (tech.history || []).at(-1);
@@ -161,21 +239,22 @@ export function undoUpdate(systemId, techId) {
 }
 
 // 이 시스템·기술에서만 공지 처리 (status: done=조치 완료, na=영향 없음)
-export function ackPosts(systemId, techId, postIds, status, actionDate, prev = {}) {
+function ackPostsRaw(systemId, techId, postIds, status, actionDate, prev = {}) {
   if (!["done", "na"].includes(status)) throw new Error("허용되지 않은 처리 상태입니다.");
   const list = getSystems();
   const tech = findTech(list, systemId, techId);
   const at = actionAt(actionDate);
   tech.acks = { ...(tech.acks || {}) };
   const ids = [...new Set((postIds || []).map(str).filter(Boolean))];
-  for (const id of ids) tech.acks[id] = { status, at, by: "manual", prev: prev[id] || "" };
+  const user = actor();
+  for (const id of ids) tech.acks[id] = { status, at, by: "manual", prev: prev[id] || "", ...(user && { user }) };
   write(list);
   return ids;
 }
 
 // 처리 취소 (techId 생략 시 모든 기술에서 해당 공지 처리 기록 제거)
 // 반환: { 공지 id: 처리 전 공지 상태 } (취소된 것만)
-export function unackPosts(systemId, techId, postIds) {
+function unackPostsRaw(systemId, techId, postIds) {
   const list = getSystems();
   const ids = new Set((postIds || []).map(str).filter(Boolean));
   const targets = systemId ? [findTech(list, systemId, techId)] : list.flatMap(s => s.techs || []);
@@ -186,7 +265,7 @@ export function unackPosts(systemId, techId, postIds) {
 }
 
 // 'Security Watch' 기본 시스템(sys-self)이 있으면 실행 중인 Node.js / SQLite 버전을 자동 반영
-export function syncSelfRuntime({ nodeVersion = process.versions.node, sqliteVersion = "" } = {}) {
+function syncSelfRuntimeRaw({ nodeVersion = process.versions.node, sqliteVersion = "" } = {}) {
   const list = getSystems();
   const self = list.find(s => s.id === "sys-self");
   if (!self) return false;
@@ -204,3 +283,20 @@ export function syncSelfRuntime({ nodeVersion = process.versions.node, sqliteVer
   if (changed) write(list);
   return changed;
 }
+
+// 읽고-고치고-쓰는 작업은 잠금 안에서 (공용 폴더에서 다른 PC와 동시에 저장해도 서로 덮어쓰지 않게)
+const locked = (fn) => (...args) => withLock(() => fn(...args));
+export const replaceSystems = locked(replaceSystemsRaw);
+export const saveSystems = locked(saveSystemsRaw);
+export const applyReportedVersions = locked(applyReportedVersionsRaw);
+export const completeUpdate = locked(completeUpdateRaw);
+export const undoUpdate = locked(undoUpdateRaw);
+export const ackPosts = locked(ackPostsRaw);
+// 지울 처리 기록이 없으면 잠그지 않음 (공지 상태만 바꿀 때마다 불리므로)
+export const unackPosts = (systemId, techId, postIds) => {
+  const ids = new Set((postIds || []).map(str).filter(Boolean));
+  const any = getSystems().filter(s => !systemId || s.id === systemId).flatMap(s => s.techs || [])
+    .some(t => (!techId || t.id === techId) && [...ids].some(id => t.acks?.[id]));
+  return any || systemId ? withLock(() => unackPostsRaw(systemId, techId, postIds)) : {};
+};
+export const syncSelfRuntime = locked(syncSelfRuntimeRaw);

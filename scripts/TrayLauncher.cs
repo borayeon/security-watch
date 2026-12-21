@@ -25,6 +25,7 @@ namespace SecurityWatchLauncher
         private static string _exeDir;
         private static string _serverExePath;
         private static string _logPath;
+        private static string _sharedMode = "auto";
         private static string _host = "127.0.0.1";
         private static int _port = 3080;
         private static string _url;
@@ -43,6 +44,7 @@ namespace SecurityWatchLauncher
         private static bool? _lastState;
         private static int _checking;
         private static int _tickCount;
+        private static int _failCount; // 연속 응답 실패 횟수 (잠깐 늦은 것을 '중지됨'으로 보지 않기 위해)
         private static int _checkingAlerts;
         private static bool _alertsInitialized;
         private static readonly HashSet<string> _seenPostIds = new HashSet<string>();
@@ -105,11 +107,14 @@ namespace SecurityWatchLauncher
             Application.SetCompatibleTextRenderingDefault(false);
 
             _exeDir = Path.GetDirectoryName(Application.ExecutablePath);
-            _logPath = Path.Combine(_exeDir, "logs", "server.log");
-            _seenFilePath = Path.Combine(_exeDir, "data", "tray-seen.txt");
+            LoadEnvConfig(Path.Combine(_exeDir, ".env"));
+            // 공용 폴더 모드(공유 폴더에서 여러 PC가 실행): 로그와 알림 확인 기록은 PC별 파일로
+            bool shared = _sharedMode == "on" || (_sharedMode != "off" && _exeDir.StartsWith(@"\\"));
+            string pcTag = shared ? "-" + Environment.MachineName : "";
+            _logPath = Path.Combine(_exeDir, "logs", "server" + pcTag + ".log");
+            _seenFilePath = Path.Combine(_exeDir, "data", "tray-seen" + pcTag + ".txt");
             LoadSeenPostIds();
             bool noBrowser = Array.Exists(args, a => string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase));
-            LoadEnvConfig(Path.Combine(_exeDir, ".env"));
             string connectHost = (_host == "0.0.0.0" || _host == "::") ? "127.0.0.1" : _host;
             _url = "http://" + connectHost + ":" + _port;
 
@@ -266,6 +271,11 @@ namespace SecurityWatchLauncher
                     {
                         _host = val;
                     }
+                    else if (key == "SHARED_MODE")
+                    {
+                        string v = val.ToLowerInvariant();
+                        _sharedMode = (v == "on" || v == "true" || v == "1" || v == "yes") ? "on" : (v == "off" || v == "false" || v == "0" || v == "no") ? "off" : "auto";
+                    }
                 }
             }
             catch { }
@@ -384,14 +394,14 @@ namespace SecurityWatchLauncher
             catch { }
         }
 
-        private static bool TestServer()
+        private static bool TestServer(int timeoutMs = 2000)
         {
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(_url + "/api/health");
                 req.Method = "GET";
-                req.Timeout = 2000;
-                req.ReadWriteTimeout = 2000;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
                 using (var res = (HttpWebResponse)req.GetResponse())
                 {
                     return (int)res.StatusCode == 200;
@@ -486,7 +496,7 @@ namespace SecurityWatchLauncher
                             _notify.ShowBalloonTip(
                                 4000,
                                 "Security Watch",
-                                "서버를 시작하지 못했습니다. 포트 충돌 여부를 logs\\server.log에서 확인하세요.",
+                                "서버를 시작하지 못했습니다. 포트 충돌 여부를 " + _logPath + "에서 확인하세요.",
                                 ToolTipIcon.Warning
                             );
                         }
@@ -561,7 +571,12 @@ namespace SecurityWatchLauncher
             {
                 try
                 {
-                    bool ok = TestServer();
+                    // 수집·계산 중 잠깐 늦을 수 있으므로 5초 기다리고, 3번 연속 실패해야 '중지됨'으로 표시
+                    bool alive = TestServer(5000);
+                    int fails = 0;
+                    if (alive) Interlocked.Exchange(ref _failCount, 0);
+                    else fails = Interlocked.Increment(ref _failCount);
+                    bool ok = alive || fails < 3;
                     RunOnUi(() => ApplyHealthState(ok, announceChange: true));
                 }
                 finally

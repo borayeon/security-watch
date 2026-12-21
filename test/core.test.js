@@ -14,8 +14,8 @@ process.env.CATALOG_FILE = path.join(tmpDir, "data", "kisa-catalog.json");
 const { writeFileAtomic } = await import("../src/paths.js");
 const { decodeEntities, parseKisaHtml } = await import("../src/kisaParser.js");
 const { techMatches, matchTechnologies } = await import("../src/matcher.js");
-const { initDb, insertPost, listPosts, recomputeMatches } = await import("../src/db.js");
-const { saveSystems, completeUpdate, getSystems } = await import("../src/systems.js");
+const { initDb, insertPost, listPosts, recomputeMatches, updateStatus } = await import("../src/db.js");
+const { saveSystems, completeUpdate, getSystems, mergeSystems } = await import("../src/systems.js");
 const { parseSystemText, getTechCatalog } = await import("../src/catalog.js");
 
 test.after(() => {
@@ -552,4 +552,111 @@ test("보안: 메일 비밀번호는 암호화해서만 저장하고, 예전 평
   assert.equal(unprotect(enc), "abc");
   assert.throws(() => unprotect(enc.slice(0, -6) + "AAAAAA"));
   fs.unlinkSync(file);
+});
+
+test("MSRC 보강: KISA MS 정기 공지에 SQL Server 빌드 번호를 넣어 업데이트할 버전 계산", async () => {
+  const { msrcRows, msrcMonthId, isMsMonthlyBulletin } = await import("../src/msrc.js");
+  const { autoTargetVersion, kisaVersionExamples } = await import("../src/versions.js");
+  const fix = (id, build, kb, ...cves) => cves.map(cve => ({ CVE: cve, Remediations: [{ Type: 2, FixedBuild: build, Description: { Value: kb }, ProductID: [id] }] }));
+  const doc = {
+    ProductTree: { Branch: [{ Branch: [{ Product: [
+      { ProductID: "1", Value: "Microsoft SQL Server 2022 for x64-based Systems (GDR)" },
+      { ProductID: "2", Value: "Microsoft SQL Server 2022 for x64-based Systems (CU28)" },
+      { ProductID: "3", Value: "Microsoft SQL Server 2019 for x64-based Systems (GDR)" },
+      { ProductID: "4", Value: "azl3 nginx 1.30.8-1 on Azure Linux 3.0" }
+    ] }] }] },
+    Vulnerability: [
+      ...fix("1", "16.0.1230.4", "5136059", "CVE-2026-1", "CVE-2026-2"),
+      ...fix("2", "16.0.4335.5", "5133578", "CVE-2026-1"),
+      ...fix("3", "15.0.2220.5", "5136061", "CVE-2026-1"),
+      ...fix("4", "1.30.9-1", "Release Notes", "CVE-2026-3")
+    ]
+  };
+  const rows = msrcRows(doc);
+  assert.equal(rows.length, 3, "Azure Linux 패키지는 넣지 않음");
+  assert.equal(rows.find(r => /2022.*GDR/.test(r.product)).fixed, "16.0.1230.4 (KB5136059)");
+  assert.equal(rows.find(r => /2022.*GDR/.test(r.product)).cve, "CVE-2026-1, CVE-2026-2");
+  assert.ok(isMsMonthlyBulletin("MS 12월 보안 위협에 따른 정기 보안 업데이트 권고"));
+  assert.ok(!isMsMonthlyBulletin("Microsoft 제품 보안 업데이트 권고"));
+  assert.equal(msrcMonthId({ title: "MS 12월 보안 위협에 따른 정기 보안 업데이트 권고", content: "[3] https://msrc.microsoft.com/update-guide/releaseNote/2026-Dec", published_at: "2026-12-09" }), "2026-Dec");
+  assert.equal(msrcMonthId({ title: "MS 1월 보안 위협에 따른 정기 보안 업데이트 권고", content: "", published_at: "2026-01-14" }), "2026-Jan");
+
+  const post = { id: "p", extracted_versions: rows };
+  const sql = (v) => ({ name: "SQL Server 2022", aliases: [], currentVersion: v });
+  assert.equal(autoTargetVersion(sql("16.0.1000.6"), [post]).ver, "16.0.1230.4", "RTM은 GDR 빌드로");
+  assert.equal(autoTargetVersion(sql("16.0.1000.6"), [post]).kb, "5136059", "KB 번호도 함께");
+  assert.equal(autoTargetVersion(sql("16.0.4200.1"), [post]).ver, "16.0.4335.5", "CU 사용 중이면 CU 빌드로");
+  assert.ok(autoTargetVersion(sql("16.0.4335.5"), [post]).patched);
+  assert.equal(autoTargetVersion({ name: "nginx", aliases: [], currentVersion: "1.30.8" }, [post]), null);
+  assert.equal(autoTargetVersion({ name: ".NET Framework", aliases: [".net", "net framework", "microsoft"], currentVersion: "4.8.03761" }, [post]), null, "microsoft 같은 일반 키워드만으로 SQL Server 행을 쓰지 않음");
+  const ex = kisaVersionExamples({ name: "SQL Server 2022", aliases: [] }, [post]);
+  assert.ok(ex.examples.every(e => /2022/.test(e.product)), "다른 SQL Server 버전 행은 입력 예시에서 제외");
+});
+
+test("백업: 시스템·처리 기록·공지 상태를 파일 하나로 내보내고 그대로 되돌림 (메일 비밀번호 제외)", async () => {
+  const { buildBackup, restoreBackup, applyPendingStates, autoBackup, backupDir } = await import("../src/backup.js");
+  const { updateSettings, getSettings } = await import("../src/settings.js");
+  const link = (n) => `https://www.boho.or.kr/kr/bbs/view.do?bbsId=B0000133&menuNo=205020&nttId=${n}`;
+  saveSystems([{ id: "sys-b", name: "백업 서버", techs: [{ id: "t-b", name: "nginx", aliases: [], currentVersion: "1.26.0", targetVersion: "" }] }]);
+  ackPostsForTest();
+  insertPost({ id: "b1", title: "nginx 보안 업데이트 권고", link: link(90001), publishedAt: "2026-12-01", content: "nginx", matches: [], cves: [], extractedVersions: [] });
+  updateStatus("b1", "영향 없음", "2026-12-02");
+  updateSettings({ mail: { host: "smtp.example.com", to: "a@example.com", passEnc: "SECRET" } });
+
+  const b = buildBackup();
+  assert.equal(b.app, "security-watch");
+  assert.equal(b.systems[0].techs[0].acks.x.status, "na");
+  assert.deepEqual(b.postStates.find(p => p.id === "b1"), { id: "b1", nttId: "90001", title: "nginx 보안 업데이트 권고", status: "영향 없음", actionDate: "2026-12-02" });
+  assert.equal(JSON.stringify(b).includes("SECRET"), false, "메일 비밀번호는 백업에 넣지 않음");
+
+  // 다른 PC로 옮긴 상황: 데이터가 바뀌었고 아직 들어오지 않은 공지(90002)의 상태도 있음
+  saveSystems([{ id: "sys-other", name: "다른 서버", techs: [] }]);
+  updateStatus("b1", "미확인", "");
+  updateSettings({ mail: { host: "smtp.local", passEnc: "HERE" } });
+  b.postStates.push({ id: "b2", nttId: "90002", title: "다른 공지", status: "조치 완료", actionDate: "2026-12-03" });
+  const r = restoreBackup(b);
+  assert.equal(r.applied, 1);
+  assert.equal(r.pending, 1);
+  assert.ok(fs.existsSync(path.join(backupDir(), r.safety)), "바꾸기 전 데이터를 안전 백업");
+  assert.equal(getSystems()[0].name, "백업 서버");
+  assert.equal(getSystems()[0].techs[0].acks.x.status, "na", "처리 기록도 복원");
+  const b1 = listPosts({ limit: 0 }).find(p => p.id === "b1");
+  assert.equal(b1.status, "영향 없음");
+  assert.equal(b1.action_date, "2026-12-02");
+  assert.equal(getSettings().mail.host, "smtp.example.com");
+  assert.equal(getSettings().mail.passEnc, "HERE", "이 PC의 메일 비밀번호는 유지");
+
+  // 다시 백업해도 아직 적용 못 한 공지 상태를 잃지 않음
+  assert.ok(buildBackup().postStates.some(p => p.nttId === "90002"));
+  insertPost({ id: "b2x", title: "다른 공지", link: link(90002), publishedAt: "2026-12-03", content: "", matches: [], cves: [], extractedVersions: [] });
+  assert.equal(applyPendingStates(), 1);
+  assert.equal(listPosts({ limit: 0 }).find(p => p.id === "b2x").status, "조치 완료");
+  assert.equal(applyPendingStates(), 0);
+
+  assert.throws(() => restoreBackup({ app: "other", systems: [] }), /백업 파일이 아닙니다/);
+  assert.ok(autoBackup());
+  assert.equal(autoBackup(), null, "자동 백업은 하루 한 번");
+
+  function ackPostsForTest() {
+    const list = getSystems();
+    list[0].techs[0].acks = { x: { status: "na", at: "2026-12-02", by: "manual", prev: "" } };
+    fs.writeFileSync(process.env.SYSTEMS_FILE, JSON.stringify(list));
+  }
+});
+
+test("공용 폴더 모드: 동시 편집 합치기 (서로 다른 칸은 둘 다, 지움·추가 반영)", () => {
+  const base = [{ id: "s1", name: "웹", techs: [{ id: "t1", name: "nginx", currentVersion: "1.0", targetVersion: "" }, { id: "t2", name: "php", currentVersion: "8.1" }] },
+    { id: "s2", name: "DB", techs: [] }];
+  const disk = structuredClone(base);
+  disk[0].techs[1].currentVersion = "8.2";                 // 남이 php 버전 변경
+  disk.push({ id: "s3", name: "남이 추가", techs: [] });   // 남이 시스템 추가
+  disk[0].techs[0].acks = { p1: { status: "done" } };     // 서버 기록은 디스크 것 유지
+  const mine = structuredClone(base);
+  mine[0].techs[0].targetVersion = "1.2";                  // 내가 nginx 목표 버전 변경
+  mine.splice(1, 1);                                         // 내가 DB 시스템 삭제
+  const out = mergeSystems(base, disk, mine);
+  assert.deepEqual(out.map(s => s.id), ["s1", "s3"]);
+  assert.equal(out[0].techs[0].targetVersion, "1.2");
+  assert.equal(out[0].techs[1].currentVersion, "8.2");
+  assert.deepEqual(out[0].techs[0].acks, { p1: { status: "done" } });
 });

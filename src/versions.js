@@ -1,4 +1,5 @@
-import { techMatches } from "./matcher.js";
+import { techMatches, keywords } from "./matcher.js";
+import { GENERIC_KEYWORDS } from "./aliases.js";
 
 // 버전 문자열 처리: "1.26.3", "16.5", "v2.4.62", "17.0.1-1" 등
 const VER_RE = /\bv?(\d+(?:\.\d+){1,3})(?:[-_.]?[a-z]*\d*)?\b/gi;
@@ -44,6 +45,28 @@ function isCompatibleVersion(cur, cand) {
   return true;
 }
 
+// 버전 표에서 이 기술의 행: 제품명이 기술과 일치하는 행
+// 기술명 전체(예: 'SQL Server 2022')가 그대로 들어간 행이 있으면 그 행만 사용
+// ('sql server' 자동 키워드로 SQL Server 2017·2019 행까지 섞이지 않게)
+// 'microsoft', 'windows' 같은 일반 단어만으로는 제품 행을 이 기술의 행으로 보지 않음
+// (예: .NET Framework에 'microsoft' 키워드가 있으면 'Microsoft SQL Server 2017' 행의 빌드 번호를 권하게 됨)
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function specificHit(tech, product) {
+  return keywords(tech).some(k => !GENERIC_KEYWORDS.has(k) &&
+    new RegExp(`(^|[^a-z0-9])${reEsc(k)}(?=$|[^a-z0-9])`).test(product));
+}
+function productRows(tech, rows) {
+  const hits = rows.filter(v => {
+    const prod = String(v.product || "").trim().toLowerCase();
+    return prod && techMatches(prod, tech) && specificHit(tech, prod);
+  });
+  const name = String(tech?.name || "").trim().toLowerCase();
+  if (!name) return hits;
+  const re = new RegExp(`(^|[^a-z0-9])${reEsc(name)}(?=$|[^a-z0-9])`);
+  const exact = hits.filter(v => re.test(String(v.product).toLowerCase()));
+  return exact.length ? exact : hits;
+}
+
 // 공지의 추출 버전 표(extracted_versions)로 기술의 '업데이트할 버전' 자동 계산
 // - 제품명이 기술과 일치하는 행만 사용 (제품명이 비어 있는 표만 있으면 전체 사용)
 // - 현재 버전과 비교 가능한 체계의 후보만 사용 (연도 표기 vs 빌드 번호 혼용 제외)
@@ -57,15 +80,19 @@ export function autoTargetVersion(tech, posts = []) {
   for (const p of posts) {
     const rows = p.extracted_versions || [];
     const named = rows.filter(v => String(v.product || "").trim());
-    const hits = named.filter(v => techMatches(String(v.product).toLowerCase(), tech));
+    const hits = productRows(tech, named);
     const use = hits.length ? hits : (named.length ? [] : rows);
     for (const v of use) {
-      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id, affected: v.affected });
+      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id, affected: v.affected, fixed: v.fixed });
     }
   }
   if (!candidates.length) return null;
   const pick = (list, highest) => list.sort((a, b) => compareVersions(a.ver, b.ver) * (highest ? -1 : 1))[0];
-  const out = (c) => ({ ver: c.ver, post: c.post });
+  // 해결 버전 칸에 KB 번호가 있으면 함께 (예: '16.0.1230.4 (KB5136059)') → 화면에서 업데이트 받는 곳 바로 연결
+  const out = (c) => {
+    const kb = (String(c.fixed || "").match(/\bKB\s?(\d{6,8})\b/i) || [])[1];
+    return kb ? { ver: c.ver, post: c.post, kb } : { ver: c.ver, post: c.post };
+  };
   if (!cur) return out(pick(candidates, true));
   // 공지마다 필요한 해결 버전을 구한 뒤, 그중 가장 높은 버전 (모든 공지를 한 번에 해결)
   const byPost = new Map();
@@ -158,8 +185,7 @@ export function kisaVersionExamples(tech, posts = [], max = 4) {
   const seen = new Set();
   const examples = [];
   for (const p of posts) {
-    for (const v of p.extracted_versions || []) {
-      if (!String(v.product || "").trim() || !techMatches(String(v.product).toLowerCase(), tech)) continue;
+    for (const v of productRows(tech, p.extracted_versions || [])) {
       for (const ver of versionsIn(v.fixed)) {
         if (seen.has(ver)) continue;
         seen.add(ver);
@@ -189,7 +215,7 @@ export function impactVerdict(tech, post) {
   if (!cur) return { verdict: "unknown", reason: "현재 버전이 입력되지 않았습니다.", fixed: "" };
   const rows = post?.extracted_versions || [];
   const named = rows.filter(v => String(v.product || "").trim());
-  const hits = named.filter(v => techMatches(String(v.product).toLowerCase(), tech));
+  const hits = productRows(tech, named);
   const use = hits.length ? hits : (named.length ? [] : rows);
   if (!use.length) return { verdict: "unknown", reason: "공지에 이 제품의 영향 버전 정보가 없습니다. 원문을 확인해 주세요.", fixed: "" };
   const label = (v) => `${v.product ? v.product + " " : ""}${v.affected || ""}`.trim();

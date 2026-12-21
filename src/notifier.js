@@ -1,9 +1,10 @@
 import nodemailer from "nodemailer";
 import { computeSeverity, severityLabel } from "./severity.js";
 import { getCveScores } from "./db.js";
-import { mailConfig, mailConfigured } from "./settings.js";
+import { mailConfig, mailConfigured, isMailSender } from "./settings.js";
 
-function configured() { return mailConfigured(); }
+// 공용 폴더 모드에서는 '메일 담당 PC'로 지정된 PC만 알림 메일을 보냄 (테스트 메일은 어느 PC든 가능)
+function configured() { return mailConfigured() && isMailSender(); }
 function transport() {
   const c = mailConfig();
   if (c.passError) throw new Error(c.passError);
@@ -13,7 +14,7 @@ const recipients = () => mailConfig().to.split(",").map(x => x.trim()).filter(Bo
 const sender = () => mailConfig().from;
 
 export async function sendTestMail() {
-  if (!configured()) throw new Error("SMTP 서버, 보내는 사람, 받는 사람을 먼저 입력해 주세요.");
+  if (!mailConfigured()) throw new Error("SMTP 서버, 보내는 사람, 받는 사람을 먼저 입력해 주세요.");
   await transport().sendMail({ from: sender(), to: recipients(), subject: "[Security Watch] 테스트 메일",
     text: "Security Watch 메일 설정이 정상입니다. 관련 KISA 공지와 조치 기한 알림이 이 주소로 발송됩니다." });
   return true;
@@ -21,7 +22,8 @@ export async function sendTestMail() {
 
 export async function sendAlert(post) {
   if (!configured()) {
-    console.log("[MAIL] SMTP 미설정: 이메일 발송 생략 (대시보드에는 저장됨)");
+    if (mailConfigured()) console.log("[MAIL] 이 PC는 메일 담당 PC가 아니라 발송 생략 (담당 PC가 보냄)");
+    else console.log("[MAIL] SMTP 미설정: 이메일 발송 생략 (대시보드에는 저장됨)");
     return false;
   }
   const transporter = transport();

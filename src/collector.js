@@ -1,9 +1,10 @@
 import Parser from "rss-parser";
 import crypto from "node:crypto";
-import { hasPost, hasNttId, insertPost, updateNotified, getMeta, setMeta, listPostsNeedingDetail, updatePostDetail } from "./db.js";
+import { hasPost, hasNttId, insertPost, updateNotified, getMeta, setMeta, listPostsNeedingDetail, updatePostDetail, listMsrcPending, setExtractedVersions } from "./db.js";
 import { matchTechnologies } from "./matcher.js";
 import { sendAlert } from "./notifier.js";
 import { fetchKisaDetail, parseKisaList } from "./kisaParser.js";
+import { isMsMonthlyBulletin, msrcMonthId, fetchMsrcRows } from "./msrc.js";
 
 const UA = "Security-Watch/1.0 (+internal security monitoring)";
 const parser = new Parser({ timeout: 20000, headers: { "User-Agent": UA } });
@@ -38,6 +39,35 @@ async function backfillDetails() {
     });
     enriched++;
   }
+  return enriched;
+}
+
+// MS 정기 보안 업데이트 공지에 MSRC 빌드 번호(SQL Server 등) 보강
+// KISA 공지에는 KB·빌드 번호가 없어 '업데이트할 버전'을 계산할 수 없기 때문
+// MSRC 문서가 커서(달마다 수십 MB) 한 번에 몇 건씩만, 공지마다 한 번만 확인
+export async function enrichMsrc({ limit = 3, maxAgeDays = 400 } = {}) {
+  const cutoff = new Date(Date.now() - maxAgeDays * 86400000).toISOString().slice(0, 10);
+  let enriched = 0, tried = 0;
+  for (const row of listMsrcPending()) {
+    const monthId = isMsMonthlyBulletin(row.title) ? msrcMonthId(row) : "";
+    if (!monthId || String(row.published_at || "").slice(0, 10) < cutoff) {
+      setMeta(`msrc_checked:${row.id}`, "skip");
+      continue;
+    }
+    if (tried >= limit) break;
+    tried++;
+    let rows;
+    try { rows = await fetchMsrcRows(monthId); }
+    catch (err) { console.warn(`[MSRC] ${monthId} 조회 실패: ${err.message}`); continue; }
+    if (rows?.length) {
+      let prev = [];
+      try { prev = JSON.parse(row.extracted_versions || "[]"); } catch {}
+      setExtractedVersions(row.id, [...prev.filter(v => v.source !== "msrc"), ...rows]);
+      enriched++;
+    }
+    setMeta(`msrc_checked:${row.id}`, `${monthId}:${rows?.length || 0}`);
+  }
+  if (tried) console.log(`[MSRC] 정기 업데이트 공지 ${tried}건 확인 / 빌드 번호 보강 ${enriched}건`);
   return enriched;
 }
 
@@ -87,6 +117,7 @@ export async function collectKisa({ forceNotifyExisting = false } = {}) {
   }
   if (firstRun) setMeta("initial_import_done", "true");
   const enriched = await backfillDetails();
+  try { await enrichMsrc(); } catch (err) { console.warn(`[MSRC] 보강 생략: ${err.message}`); }
   console.log(`[RSS] 완료: 신규 ${inserted}건 / 상세 보강 ${enriched}건 / 키워드 일치 ${matched}건 / 메일 ${notified}건`);
   return { inserted, enriched, matched, notified, feedTitle: feed.title || "KISA 보안공지" };
 }

@@ -78,10 +78,18 @@ function clearNewId(id) { const s = getNewIds(); if (s.delete(id)) setNewIds(s);
 
 async function api(url, options = {}) {
   const r = await fetch(url, { headers: { "Content-Type": "application/json" }, ...options });
+  // 화면 파일만 새 버전이고 서버는 다시 시작하기 전이면 새 기능 주소가 없음 (JSON 대신 오류 페이지)
+  if (r.status === 404 && !String(r.headers.get("content-type") || "").includes("json")) {
+    throw new Error("서버가 아직 예전 버전입니다. 트레이 아이콘 우클릭 → '서버 재시작' 후 다시 시도해 주세요.");
+  }
   const d = await r.json();
   if (!r.ok) throw new Error(d.error || r.statusText);
+  const rev = r.headers.get("X-Systems-Rev");
+  if (rev) lastSysRev = rev;
   return d;
 }
+// 공용 폴더 모드: 화면이 고치기 시작한 시스템 목록의 판 (저장할 때 서버가 다른 사람 변경과 합침)
+let lastSysRev = "", editBaseRev = "";
 
 /* ───────── 탭 ───────── */
 function showTab(name) {
@@ -108,7 +116,9 @@ function palSource() {
     { kind: "기능", label: "패치노트", run: () => $("openChangelog").click() },
     { kind: "기능", label: "보안 주의사항", run: () => openSecurity() },
     { kind: "기능", label: "시스템 추가", run: () => { showTab("systems"); $("addSys").click(); } },
-    { kind: "기능", label: "버전 대장 CSV 내보내기", run: () => $("ledgerCsv").click() }
+    { kind: "기능", label: "버전 대장 CSV 내보내기", run: () => $("ledgerCsv").click() },
+    { kind: "기능", label: "백업 파일 받기", hint: "시스템·처리 기록·공지 상태", run: () => $("backupExport").click() },
+    { kind: "기능", label: "백업 파일 가져오기", run: () => $("backupImport").click() }
   ];
   for (const sys of data || []) {
     items.push({ kind: "시스템", label: sys.name, hint: `기술 ${sys.techs.length}개${sys.issueCount ? ` · 이슈 ${sys.issueCount}` : ""}`, run: () => openSystem(sys.id) });
@@ -260,7 +270,13 @@ $("agentRevoke").addEventListener("click", async () => {
 let appInfo = { edition: 1, features: {} };
 function applyEdition(h) {
   const prev = JSON.stringify(appInfo);
-  appInfo = { edition: h.edition || 1, editionName: h.editionName || "단독", features: h.features || {} };
+  appInfo = { edition: h.edition || 1, editionName: h.editionName || "단독", features: h.features || {}, shared: !!h.shared?.on };
+  const sp = $("sharedPill");
+  if (sp) {
+    sp.hidden = !h.shared?.on;
+    if (h.shared?.on) sp.dataset.tip = `공용 폴더 모드: 팀원이 같은 데이터를 함께 씁니다. 다른 사람이 바꾼 내용은 몇 초 안에 화면에 반영됩니다.\n나: ${h.shared.user} (${h.shared.pc})\n알림 메일 보내는 PC: ${h.shared.mailSender || "아직 없음 (메일 설정에서 지정)"}`;
+  }
+  if (h.shared?.on) startSharedWatch();
   const el = $("editionPill");
   if (el) {
     el.textContent = `${appInfo.edition}단계 · ${appInfo.editionName}`;
@@ -314,6 +330,14 @@ async function openMail() {
   if (m.passError) state.push("⚠ " + m.passError);
   if (m.envPlainPass) state.push("⚠ .env의 SMTP_PASS에 비밀번호가 평문으로 있습니다. 여기서 비밀번호를 저장한 뒤 .env에서 SMTP_PASS 줄을 지워 주세요.");
   $("mailState").innerHTML = state.map(x => `<div>${esc(x)}</div>`).join("");
+  // 공용 폴더 모드: 알림 메일은 한 PC만 보냄
+  $("mailSenderBox").hidden = !m.shared;
+  if (m.shared) {
+    $("mail_sender").checked = !!m.isMailSender || (!m.mailSender && !m.configured);
+    $("mailSenderNote").textContent = m.isMailSender ? "지금 이 PC가 팀 알림 메일을 보내고 있습니다. 메일 설정(비밀번호 포함)은 이 PC에만 저장됩니다."
+      : m.mailSender ? `지금은 ${m.mailSender} PC가 보내고 있습니다. 체크하고 저장하면 이 PC로 바뀝니다. 메일 설정은 PC마다 따로 저장됩니다.`
+      : "아직 메일을 보내는 PC가 없습니다. 저장하면 이 PC가 보냅니다. 메일 설정은 PC마다 따로 저장됩니다.";
+  }
   $("mailModal").showModal();
 }
 const MAIL_PRESETS = { gmail: ["smtp.gmail.com", 465, true], naver: ["smtp.naver.com", 465, true], outlook: ["smtp.office365.com", 587, false] };
@@ -324,7 +348,8 @@ document.addEventListener("click", (e) => {
 });
 function mailForm() {
   return { host: $("mail_host").value, port: $("mail_port").value, secure: $("mail_secure").checked, user: $("mail_user").value,
-    pass: $("mail_pass").value, from: $("mail_from").value || $("mail_user").value, to: $("mail_to").value };
+    pass: $("mail_pass").value, from: $("mail_from").value || $("mail_user").value, to: $("mail_to").value,
+    ...($("mailSenderBox").hidden ? {} : { sendFromHere: $("mail_sender").checked }) };
 }
 $("openMail").addEventListener("click", () => openMail().catch(err => alert(err.message)));
 $("mailClose").addEventListener("click", () => $("mailModal").close());
@@ -507,6 +532,7 @@ function applyServerSystems(next, { forceRender = false, refreshedAt } = {}) {
   lastDataJson = nextJson;
   data = next;
   markRefreshed(refreshedAt || new Date());
+  if (!dirty) editBaseRev = lastSysRev;
   if (!dirty && (changed || forceRender)) { edit = structuredClone(data); renderSystems(); }
   if (changed || forceRender) { renderIssues(); renderLedger(); }
 }
@@ -564,9 +590,10 @@ async function saveAll(silent = false) {
   const payload = edit.map(s => ({ ...s, techs: s.techs.filter(t => String(t.name || "").trim()) }));
   setSaveState("saving");
   savePromise = (async () => {
-    const saved = await api("/api/systems", { method: "PUT", body: JSON.stringify(payload) });
+    const saved = await api("/api/systems", { method: "PUT", body: JSON.stringify(payload), headers: { "Content-Type": "application/json", "X-Base-Rev": editBaseRev } });
     if (seq !== editSeq) { applyServerSystems(saved); return; } // 저장 중에 또 고쳤으면 다음 저장에서 반영
     dirty = false;
+    editBaseRev = lastSysRev;
     lastDataJson = JSON.stringify(saved);
     data = saved;
     edit = structuredClone(saved);
@@ -595,6 +622,7 @@ function statusSelect(p) {
   return `<div class="post-ctrl" data-ctrl="${esc(p.id)}">
     <div class="st-seg" role="group" aria-label="처리 상태">${STATUSES.map((s, i) =>
       `<button type="button" class="st-btn st-${ST_KEY[s]} ${p.status === s ? "on" : ""}" data-set-st="${esc(s)}" data-pid="${esc(p.id)}" aria-pressed="${p.status === s}" data-tip="${esc(s)}(으)로 바꾸기 · 단축키 ${i + 1}">${ST_SHORT[s]}</button>`).join("")}</div>
+    ${p.status_by ? `<span class="st-by" data-tip="${esc(`${p.status_by}님이 ${fmtWhen(p.status_at)}에 상태를 바꿨습니다.`)}">변경: ${esc(p.status_by)}</span>` : ""}
     <label class="act-date-wrap" ${closed ? "" : "hidden"} data-tip="조치 일자 (조치 완료·영향 없음으로 바꾸면 오늘 날짜가 자동 기록되며 직접 수정 가능)">조치일 <input type="date" class="act-date" data-post-date="${esc(p.id)}" value="${esc(toDateVal(p.action_date))}"></label>
   </div>`;
 }// 펼친 공지 한 건: 이 시스템·기술에서만 처리하는 버튼 (공지 전체 상태는 보안공지 탭에서)
@@ -663,13 +691,20 @@ function actionOf(t) {
     const src = t.targetSource === "manual"
       ? `<span class="src-tag" data-tip="시스템 관리에서 직접 지정한 버전">직접 지정</span>`
       : `<span class="src-tag auto" data-tip="미처리 KISA 공지의 해결 버전 중 현재 버전과 같은 계열의 버전으로 자동 계산했습니다.">자동</span>`;
-    return { kind: "update", label: "업데이트 필요", text: `<span class="vflow">${esc(cur || "버전 미입력")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span>${src}` };
+    // KB 번호가 있으면(MS 제품) 업데이트 받는 공식 페이지로 바로 연결
+    const kb = /^\d{6,8}$/.test(String(t.autoTargetKb || "")) ? `<a class="kb-link" href="https://support.microsoft.com/help/${t.autoTargetKb}" target="_blank" rel="noopener noreferrer" data-tip="Microsoft 지원 페이지에서 이 업데이트(KB${t.autoTargetKb})의 내용과 다운로드 방법을 봅니다.">KB${t.autoTargetKb} ↗</a>` : "";
+    return { kind: "update", label: "업데이트 필요", text: `<span class="vflow">${esc(cur || "버전 미입력")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span>${src}${kb}` };
   }
   if (!cur) return { kind: "nover", label: "버전 입력 필요", text: `<span class="act-verb">현재 버전을 입력하면 업데이트 대상인지 자동으로 판단합니다.</span>` };
   const fmt = verWarn(t);
   if (fmt && !fmt.startsWith("끝자리")) return { kind: "nover", label: "버전 형식 확인", text: `<span class="vflow">${esc(cur)}</span><span class="act-verb">${esc(fmt)} 시스템 관리에서 현재 버전을 고쳐 주세요.</span>` };
   if (t.patched) return { kind: "patched", label: "이미 해결됨", text: `<span class="vflow ok">${esc(cur)}</span><span class="act-verb">해결 버전 이상을 사용 중입니다. 확인만 하면 됩니다.</span>` };
   return { kind: "check", label: "영향 확인", text: `<span class="vflow">${esc(cur)}</span><span class="act-verb">공지에 해결 버전 정보가 없습니다. 원문을 보고 처리해 주세요.</span>` };
+}
+
+// 관련 공지 중 심각도가 가장 높은 것 (목록 순서는 '취약' 공지가 먼저라 따로 고름)
+function topSeverityPost(posts = []) {
+  return [...posts].sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || (b.severityScore ?? -1) - (a.severityScore ?? -1))[0];
 }
 
 function actScoreBox(p) {
@@ -700,6 +735,8 @@ function itemButtons(s, t, a, isOpen) {
   return btns.join("");
 }
 
+const byUser = (u) => (u ? ` <span class="by-user">· ${esc(u)}</span>` : "");
+const fmtWhen = (iso) => { const d = new Date(iso || ""); return isNaN(d) ? "" : d.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
 // 최근 처리 내역 (되돌리기 가능)
 function recentActions() {
   const out = [];
@@ -708,7 +745,7 @@ function recentActions() {
   for (const s of data) for (const t of s.techs) {
     (t.history || []).forEach((h, i, arr) => {
       if (t0(h.at) < since) return;
-      out.push({ at: h.at, s, t, html: `<b>${esc(h.from || "?")} → ${esc(h.to)}</b> 업데이트 완료${h.acked?.length ? ` · 공지 ${h.acked.length}건 정리` : ""}`,
+      out.push({ at: h.at, s, t, html: `<b>${esc(h.from || "?")} → ${esc(h.to)}</b> 업데이트 완료${h.acked?.length ? ` · 공지 ${h.acked.length}건 정리` : ""}${byUser(h.user)}`,
         undo: i === arr.length - 1 && h.to === t.currentVersion ? `data-undo-update="${esc(s.id)}|${esc(t.id)}"` : "" });
     });
     const groups = new Map();
@@ -718,7 +755,7 @@ function recentActions() {
       g.items.push(h); groups.set(h.at + h.status, g);
     }
     for (const g of groups.values()) {
-      out.push({ at: g.at, s, t, html: `<b>${g.status === "na" ? "영향 없음" : "조치 완료"}</b> · ${esc(g.items[0].title)}${g.items.length > 1 ? ` 외 ${g.items.length - 1}건` : ""}`,
+      out.push({ at: g.at, s, t, html: `<b>${g.status === "na" ? "영향 없음" : "조치 완료"}</b> · ${esc(g.items[0].title)}${g.items.length > 1 ? ` 외 ${g.items.length - 1}건` : ""}${byUser(g.items[0].user)}`,
         undo: `data-unack="${esc(s.id)}|${esc(t.id)}|${esc(g.items.map(x => x.id).join(","))}"` });
     }
   }
@@ -930,13 +967,14 @@ function renderIssues() {
     const head = g !== lastGroup
       ? `<div class="act-group sev-l-${g || "none"}"><span class="act-group-dot"></span><span>${g ? SEV[g] : "심각도 미분류"}</span><span class="act-group-cnt">${groupCounts.get(g)}건</span></div>` : "";
     lastGroup = g;
-    const top = t.posts[0];
+    const top = t.posts[0]; // 실제로 영향이 있는(취약) 공지가 맨 위
+    const sevTop = topSeverityPost(t.posts);
     const isOpen = actOpen.has(key);
     const hasNew = t.posts.some(p => newIds.has(p.id));
     const stateTag = a.kind === "update" ? "" : `<span class="state st-${a.kind}">${a.label}</span>`;
     return `${head}<div class="act sev-l-${g || "none"} ${hasNew ? "is-new" : ""}">
       <div class="act-row">
-        ${actScoreBox(top)}
+        ${actScoreBox(sevTop)}
         <div class="act-body">
           <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}${dueBadge(t.dueAt)}</div>
           <div class="act-desc">${a.text}</div>
@@ -1850,6 +1888,66 @@ $("csvFile").addEventListener("change", async () => {
   note(`CSV 불러오기: 시스템 ${addedSys}개 추가, 기술 ${addedTech}개 추가 · ${updatedTech}개 수정${skipped ? `, ${skipped}행 건너뜀` : ""}. 자동 저장됩니다.`);
 });
 
+// 보안공지 목록의 일치 기술 칩: 이 공지가 그 기술(현재 버전)에 실제로 해당하는지 색과 문구로 표시
+function techChip(t) {
+  const im = t.impact || {};
+  const fixed = versionsOf(im.fixed)[0] || "";
+  const [cls, tag, why] = im.verdict === "vulnerable" ? ["chip-vuln", fixed ? `→ ${fixed}` : "취약", "현재 버전이 이 공지의 영향 범위에 들어갑니다. 업데이트가 필요합니다."]
+    : im.verdict === "safe" ? ["chip-safe", "해당 없음", "현재 버전은 이 공지의 영향 범위 밖이거나 이미 해결 버전 이상입니다."]
+    : ["", "", "공지의 버전 정보로 판단할 수 없습니다. 원문을 확인해 주세요."];
+  return `<span class="chip ${cls}" data-tip="${esc(`사용 시스템: ${t.environment || "-"} · ${why}`)}">${esc(t.name)}${t.version ? ` · ${esc(t.version)}` : ""}${tag ? ` <b>${esc(tag)}</b>` : ""}</span>`;
+}
+const versionsOf = (txt) => String(txt || "").match(/\d+(?:\.\d+){1,3}/g) || [];
+
+/* ───────── 백업 내보내기 · 가져오기 ───────── */
+$("backupExport").addEventListener("click", async () => {
+  if (dirty) await saveAll(true).catch(() => {});
+  // 다른 내보내기와 같은 방식(내용을 받아 파일로 저장): 서버 주소로 바로 이동하는 방식은
+  // 서버를 다시 시작하기 전이거나 오류일 때 브라우저에 '다운로드할 수 없음'만 나옴
+  let text;
+  try {
+    const r = await fetch("/api/backup", { cache: "no-store" });
+    if (r.status === 404) throw new Error("서버가 아직 예전 버전입니다. 트레이 아이콘 우클릭 → '서버 재시작' 후 다시 눌러 주세요.");
+    text = await r.text();
+    if (!r.ok) throw new Error((() => { try { return JSON.parse(text).error; } catch { return ""; } })() || `HTTP ${r.status}`);
+    if (JSON.parse(text)?.app !== "security-watch") throw new Error("백업 내용을 만들지 못했습니다.");
+  } catch (err) { return alert("백업 파일을 받지 못했습니다: " + err.message); }
+  const b = JSON.parse(text);
+  downloadFile(`security-watch-backup-${isoDay()}.json`, text, "application/json;charset=utf-8");
+  note(`백업 파일을 받았습니다: 시스템 ${b.systems.length}개, 공지 처리 상태 ${(b.postStates || []).length}건 포함 (메일 비밀번호 제외). 사내 보안 문서로 보관하세요.`);
+});
+$("backupImport").addEventListener("click", () => { $("backupFile").value = ""; $("backupFile").click(); });
+$("backupFile").addEventListener("change", async () => {
+  const file = $("backupFile").files?.[0];
+  if (!file) return;
+  let b;
+  try { b = JSON.parse(await file.text()); }
+  catch { return alert("백업 파일을 읽지 못했습니다. Security Watch에서 받은 .json 파일인지 확인해 주세요."); }
+  if (b?.app !== "security-watch" || !Array.isArray(b.systems)) return alert("Security Watch 백업 파일이 아닙니다.");
+  const techs = b.systems.reduce((n, s) => n + (s.techs || []).length, 0);
+  const when = b.createdAt ? new Date(b.createdAt).toLocaleString("ko-KR") : "알 수 없음";
+  const ok = confirm(`이 백업으로 지금 데이터를 바꿀까요?\n\n만든 시각: ${when}\n시스템 ${b.systems.length}개 · 기술 ${techs}개 · 공지 처리 상태 ${(b.postStates || []).length}건\n\n지금 데이터는 바꾸기 전에 data/backups 폴더에 자동으로 저장됩니다.\n메일 비밀번호는 이 PC에 저장된 것을 그대로 씁니다.`);
+  if (!ok) return;
+  try {
+    const r = await api("/api/backup/restore", { method: "POST", body: JSON.stringify(b) });
+    clearTimeout(saveTimer);
+    dirty = false;
+    setSaveState("idle");
+    await loadSystems(true);
+    await loadStats();
+    if (typeof loadPosts === "function") loadPosts();
+    note(`백업을 가져왔습니다: 시스템 ${r.systems}개 · 기술 ${r.techs}개, 공지 처리 상태 ${r.applied}건 적용` +
+      (r.pending ? ` · ${r.pending}건은 공지가 들어오면 자동 적용` : "") + `. 이전 데이터: data/backups/${r.safety}`);
+  } catch (err) { alert("백업을 가져오지 못했습니다: " + err.message); }
+});
+async function refreshBackupInfo() {
+  try {
+    const i = await api("/api/backup/info");
+    $("backupInfo").textContent = `매일 한 번 자동 저장 (최근 14일) · 마지막: ${i.lastAuto || "아직 없음"}\n${i.dir}`;
+  } catch {}
+}
+$("backupInfo").closest(".menu").querySelector("[data-menu]").addEventListener("click", refreshBackupInfo);
+
 /* ───────── 보고서 설정 · 복사 · 내보내기 ───────── */
 const DEFAULT_TEMPLATE = `안녕하십니까
 [작성자명] 연구원입니다.
@@ -2042,7 +2140,7 @@ $("expCsv").addEventListener("click", () => {
     const titles = t.posts.map(p => p.title).join(" / ");
     const link = linkOf(t);
     const status = t.needsUpdate ? "업데이트 필요" : (t.posts[0]?.status || "공지 확인");
-    rows.push(["조치필요", system, t.name, t.posts.length ? sevText(t.posts[0]) : "", t.currentVersion || "", t.effectiveTarget || "", "", status, titles, cves, link]);
+    rows.push(["조치필요", system, t.name, t.posts.length ? sevText(topSeverityPost(t.posts)) : "", t.currentVersion || "", t.effectiveTarget || "", "", status, titles, cves, link]);
   }
   for (const { system, tech: t, history: h } of done) {
     rows.push(["완료이력", system, t.name, "", h.from || "", h.to, fmtDate(h.at), "업데이트 완료", "", "", t.advisoryLink || ""]);
@@ -2139,7 +2237,7 @@ async function loadPosts() {
       <div>
         <h3>${isNew ? `<span class="badge new">NEW</span> ` : ""}<a href="${esc(safeUrl(p.link) || "#")}" target="_blank" rel="noopener" data-tip="KISA 원문 열기">${highlight(p.title, terms, kw)}</a></h3>
         <div class="meta">${sevBadge(p)}<span>${esc(fmtDate(p.published_at) || "게시일 미확인")}</span>
-          ${(p.matched_technologies || []).map(t => `<span class="chip" data-tip="일치한 등록 기술 · 사용 시스템: ${esc(t.environment || "-")}">${esc(t.name)}${t.version ? ` · ${esc(t.version)}` : ""}</span>`).join("")}
+          ${(p.matched_technologies || []).map(techChip).join("")}
           ${(p.cves || []).slice(0, 4).map(c => `<span class="badge cve">${highlight(c, terms)}</span>`).join("")}
           ${(p.cves?.length || 0) > 4 ? `<span class="muted">+${p.cves.length - 4} CVE</span>` : ""}
         </div>
@@ -2470,7 +2568,9 @@ const GUIDE = "sw-guide-hidden";
 if (localStorage.getItem(GUIDE) === "1") $("guide").hidden = true;
 $("guideClose").addEventListener("click", () => { $("guide").hidden = true; localStorage.setItem(GUIDE, "1"); });
 /* ───────── 보안 주의사항 (첫 실행 때 한 번, 이후 사용 안내에서) ───────── */
-const SEC_ACK = "sw.securityAck.v1";
+const SEC_ACK_BASE = "sw.securityAck.v1";
+// 공용 폴더 모드로 처음 열면 공용 폴더 주의사항을 다시 한 번 보여 줌
+let SEC_ACK = SEC_ACK_BASE;
 function openSecurity() {
   const ed = appInfo?.edition || 1;
   document.querySelectorAll("[data-sec-ed]").forEach(el => {
@@ -2489,8 +2589,10 @@ $("secModal").addEventListener("cancel", (e) => { if (!localStorage.getItem(SEC_
 document.addEventListener("click", (e) => { if (e.target.closest("[data-open-sec]")) openSecurity(); });
 // 단계 정보를 받은 뒤 첫 실행이면 표시
 setTimeout(function waitEdition(tries = 0) {
-  if (localStorage.getItem(SEC_ACK)) return;
+  if (localStorage.getItem(SEC_ACK) && localStorage.getItem("sw.securityAck.shared.v1")) return;
   if (!appInfo?.editionName && tries < 20) return setTimeout(() => waitEdition(tries + 1), 250);
+  if (appInfo?.shared) SEC_ACK = "sw.securityAck.shared.v1";
+  if (localStorage.getItem(SEC_ACK)) return;
   openSecurity();
 }, 300);
 
@@ -2606,6 +2708,23 @@ showTab(location.hash.slice(1));
 // 서버가 잠시 꺼져 있어도 콘솔에 처리되지 않은 오류가 쌓이지 않게 각각 잡아 둠 (상태 표시는 health()가 담당)
 const quiet = (fn) => Promise.resolve().then(fn).catch(() => {});
 setInterval(() => { quiet(health); quiet(loadSystems); quiet(loadStats); quiet(checkNew); if (!$("tab-posts").hidden) quiet(loadPosts); }, 60000);
+// 공용 폴더 모드: 4초마다 데이터 판을 확인해서 다른 팀원이 바꾼 내용을 바로 반영
+let sharedWatch = null, sharedRev = "";
+function startSharedWatch() {
+  if (sharedWatch) return;
+  sharedWatch = setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const { rev } = await api("/api/rev");
+      if (!sharedRev) { sharedRev = rev; return; }
+      if (rev === sharedRev) return;
+      sharedRev = rev;
+      await loadSystems();
+      quiet(loadStats);
+      if (!$("tab-posts").hidden && !document.activeElement?.closest?.("#tab-posts input, #tab-posts select, #tab-posts textarea")) quiet(loadPosts);
+    } catch {}
+  }, 4000);
+}
 
 /* ───────── 드롭다운 메뉴 ───────── */
 function closeMenus(except) {

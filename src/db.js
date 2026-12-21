@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import sea from "node:sea";
 import { appHome, isSea, writeFileAtomic } from "./paths.js";
+import { sharedMode, withLock, fileStamp, actor, LockBusyError } from "./shared.js";
 
 const dataDir = path.join(appHome, "data");
 const dbFile = process.env.DB_FILE ? path.resolve(process.env.DB_FILE) : path.join(dataDir, "security-watch.sqlite");
@@ -10,19 +11,54 @@ fs.mkdirSync(path.dirname(dbFile), { recursive: true });
 
 let SQL;
 let db;
+// 공용 폴더 모드: 내가 바꾼 SQL을 모아 두었다가, 저장할 때 다른 PC가 먼저 저장한 최신 파일에 다시 적용
+let pendingOps = [];
+let diskStamp = "";      // 마지막으로 읽거나 쓴 DB 파일 상태
+let dataRev = 0;         // 데이터가 바뀔 때마다 증가 (화면 자동 새로 고침용)
+let retryTimer = null;
+function mut(sql, params) {
+  db.run(sql, params);
+  if (sharedMode) pendingOps.push([sql, params]);
+  dataRev++;
+}
+export const getDataRev = () => dataRev;
+function loadFromDisk() {
+  const stamp = fileStamp(dbFile);
+  const next = new SQL.Database(fs.readFileSync(dbFile));
+  migrate(next); // 예전 버전 PC가 저장한 파일이면 새 칸 추가
+  if (pendingOps.length) {
+    next.run("BEGIN");
+    for (const [sql, params] of pendingOps) {
+      try { next.run(sql, params); } catch (err) { console.warn("[SHARED] 변경 다시 적용 실패:", err.message); }
+    }
+    next.run("COMMIT");
+  }
+  try { db?.close(); } catch {}
+  db = next;
+  diskStamp = stamp;
+  dataRev++;
+}
+// 다른 PC가 DB를 저장했으면 다시 읽음 (내 저장 안 된 변경은 그 위에 다시 적용)
+export function refreshIfChanged() {
+  if (!sharedMode || !db) return false;
+  const now = fileStamp(dbFile);
+  if (!now || now === diskStamp) return false;
+  try { loadFromDisk(); return true; }
+  catch (err) { console.warn("[SHARED] 최신 DB 읽기 실패:", err.message); return false; }
+}
+function syncToDisk() {
+  withLock(() => {
+    if (fs.existsSync(dbFile) && fileStamp(dbFile) !== diskStamp) loadFromDisk();
+    writeFileAtomic(dbFile, Buffer.from(db.export()));
+    diskStamp = fileStamp(dbFile);
+    pendingOps = [];
+  }, { waitMs: 3000 }); // 오래 기다리면 화면이 멈추므로 3초까지만 기다리고 나머지는 잠시 후 다시 저장
+}
 
-export async function initDb() {
-  if (!SQL) {
-    SQL = await initSqlJs(
-      isSea() ? { wasmBinary: new Uint8Array(sea.getRawAsset("sql-wasm.wasm")) } : undefined
-    );
-  }
-  if (fs.existsSync(dbFile)) {
-    db = new SQL.Database(fs.readFileSync(dbFile));
-  } else {
-    db = new SQL.Database();
-  }
-  db.run(`
+// 표 만들기 + 예전 파일에 없는 칸 추가 (바꾼 게 있으면 true)
+function migrate(d) {
+  let changed = false;
+  d.run(`
     CREATE TABLE IF NOT EXISTS posts (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -52,21 +88,56 @@ export async function initDb() {
       fetched_at TEXT NOT NULL
     );
   `);
-  const cols = new Set((db.exec("PRAGMA table_info(posts)")[0]?.values || []).map(r => r[1]));
-  if (!cols.has("cves")) db.run("ALTER TABLE posts ADD COLUMN cves TEXT DEFAULT '[]'");
-  if (!cols.has("extracted_versions")) db.run("ALTER TABLE posts ADD COLUMN extracted_versions TEXT DEFAULT '[]'");
-  if (!cols.has("detail_fetched_at")) db.run("ALTER TABLE posts ADD COLUMN detail_fetched_at TEXT");
-  if (!cols.has("action_date")) db.run("ALTER TABLE posts ADD COLUMN action_date TEXT");
-  if (!cols.has("severity")) db.run("ALTER TABLE posts ADD COLUMN severity TEXT DEFAULT ''");
-  if (!cols.has("severity_score")) db.run("ALTER TABLE posts ADD COLUMN severity_score REAL");
-  if (!cols.has("severity_source")) db.run("ALTER TABLE posts ADD COLUMN severity_source TEXT DEFAULT ''");
-  if (!cols.has("severity_detail")) db.run("ALTER TABLE posts ADD COLUMN severity_detail TEXT DEFAULT ''");
-  saveDb();
+  const cols = new Set((d.exec("PRAGMA table_info(posts)")[0]?.values || []).map(r => r[1]));
+  if (!cols.has("cves")) changed = true, d.run("ALTER TABLE posts ADD COLUMN cves TEXT DEFAULT '[]'");
+  if (!cols.has("extracted_versions")) changed = true, d.run("ALTER TABLE posts ADD COLUMN extracted_versions TEXT DEFAULT '[]'");
+  if (!cols.has("detail_fetched_at")) changed = true, d.run("ALTER TABLE posts ADD COLUMN detail_fetched_at TEXT");
+  if (!cols.has("action_date")) changed = true, d.run("ALTER TABLE posts ADD COLUMN action_date TEXT");
+  if (!cols.has("severity")) changed = true, d.run("ALTER TABLE posts ADD COLUMN severity TEXT DEFAULT ''");
+  if (!cols.has("severity_score")) changed = true, d.run("ALTER TABLE posts ADD COLUMN severity_score REAL");
+  if (!cols.has("severity_source")) changed = true, d.run("ALTER TABLE posts ADD COLUMN severity_source TEXT DEFAULT ''");
+  if (!cols.has("severity_detail")) changed = true, d.run("ALTER TABLE posts ADD COLUMN severity_detail TEXT DEFAULT ''");
+  if (!cols.has("status_by")) changed = true, d.run("ALTER TABLE posts ADD COLUMN status_by TEXT");
+  if (!cols.has("status_at")) changed = true, d.run("ALTER TABLE posts ADD COLUMN status_at TEXT");
+  return changed;
+}
+
+export async function initDb() {
+  if (!SQL) {
+    SQL = await initSqlJs(
+      isSea() ? { wasmBinary: new Uint8Array(sea.getRawAsset("sql-wasm.wasm")) } : undefined
+    );
+  }
+  const open = () => (fs.existsSync(dbFile) ? new SQL.Database(fs.readFileSync(dbFile)) : new SQL.Database());
+  if (!sharedMode) {
+    db = open();
+    migrate(db);
+    saveDb();
+    return;
+  }
+  // 공용 모드: 잠금 안에서 최신 파일을 읽고, 새 칸 추가처럼 구조가 바뀌었을 때만 저장
+  withLock(() => {
+    const isNew = !fs.existsSync(dbFile);
+    db = open();
+    if (migrate(db) || isNew) writeFileAtomic(dbFile, Buffer.from(db.export()));
+    diskStamp = fileStamp(dbFile);
+  });
+  // 몇 초마다 다른 PC의 변경 확인 + 못 한 저장 다시 시도
+  setInterval(() => { if (pendingOps.length) saveDb(); else refreshIfChanged(); }, 3000).unref();
 }
 
 export function saveDb() {
   if (!db) return;
-  writeFileAtomic(dbFile, Buffer.from(db.export()));
+  if (!sharedMode) { writeFileAtomic(dbFile, Buffer.from(db.export())); return; }
+  if (!pendingOps.length) { refreshIfChanged(); return; }
+  try { syncToDisk(); }
+  catch (err) {
+    // 잠금을 못 얻었거나 쓰기 실패: 변경은 메모리에 두고 잠시 후 다시 저장
+    if (!(err instanceof LockBusyError)) console.warn("[SHARED] DB 저장 실패, 다시 시도합니다:", err.message);
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(saveDb, 2000);
+    retryTimer.unref?.();
+  }
 }
 
 export function getSqliteVersion() {
@@ -83,10 +154,22 @@ export function getMeta(key) {
   return value;
 }
 
-export function setMeta(key, value) {
-  db.run("INSERT INTO app_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, String(value)]);
-  saveDb();
+export function setMeta(key, value, save = true) {
+  mut("INSERT INTO app_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, String(value)]);
+  if (save) saveDb();
 }
+
+// 접두어로 시작하는 설정값 목록 [[key, value], ...]
+export function listMeta(prefix) {
+  const stmt = db.prepare("SELECT key, value FROM app_meta WHERE substr(key, 1, ?) = ?");
+  stmt.bind([prefix.length, prefix]);
+  const out = [];
+  while (stmt.step()) { const r = stmt.getAsObject(); out.push([r.key, r.value]); }
+  stmt.free();
+  return out;
+}
+export function deleteMeta(key) { mut("DELETE FROM app_meta WHERE key = ?", [key]); }
+export function deleteMetaPrefix(prefix) { mut("DELETE FROM app_meta WHERE substr(key, 1, ?) = ?", [prefix.length, prefix]); }
 
 export function hasPost(id) {
   const stmt = db.prepare("SELECT 1 FROM posts WHERE id = ?");
@@ -110,7 +193,7 @@ export function hasNttId(nttId) {
 export function insertPost(post) {
   const matches = post.matches || [];
   const relevance = post.relevance || (matches.length ? "matched" : "unmatched");
-  db.run(`INSERT OR IGNORE INTO posts
+  mut(`INSERT OR IGNORE INTO posts
     (id,title,link,published_at,content,matched_technologies,relevance,status,first_seen_at,cves,extracted_versions,detail_fetched_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
     [post.id, post.title, post.link || "", post.publishedAt || "", post.content || "",
@@ -129,7 +212,7 @@ export function listPostsNeedingDetail(limit = 15) {
 }
 
 export function updatePostDetail(id, { link, content, cves, extractedVersions, matches }) {
-  db.run(
+  mut(
     `UPDATE posts SET link = COALESCE(?, link), content = ?, cves = ?, extracted_versions = ?,
       matched_technologies = ?, relevance = ?, detail_fetched_at = ? WHERE id = ?`,
     [link || null, content, JSON.stringify(cves || []), JSON.stringify(extractedVersions || []),
@@ -138,9 +221,46 @@ export function updatePostDetail(id, { link, content, cves, extractedVersions, m
   saveDb();
 }
 
-export function updateNotified(id) {
-  db.run("UPDATE posts SET notified_at = ? WHERE id = ?", [new Date().toISOString(), id]);
+// MS 정기 보안 업데이트 공지 중 MSRC 빌드 번호 보강을 아직 확인하지 않은 것 (최신순)
+export function listMsrcPending() {
+  const stmt = db.prepare(`SELECT p.id, p.title, p.content, p.published_at, p.extracted_versions FROM posts p
+    WHERE p.title LIKE '%정기 보안 업데이트%' AND p.detail_fetched_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM app_meta m WHERE m.key = 'msrc_checked:' || p.id)
+    ORDER BY p.published_at DESC`);
+  const rows = [];
+  while (stmt.step()) rows.push(stmt.getAsObject());
+  stmt.free();
+  return rows;
+}
+
+// 공지의 버전 표 교체 (MSRC 보강 행 추가 등)
+export function setExtractedVersions(id, rows) {
+  mut("UPDATE posts SET extracted_versions = ? WHERE id = ?", [JSON.stringify(rows || []), id]);
   saveDb();
+}
+
+export function updateNotified(id) {
+  mut("UPDATE posts SET notified_at = ? WHERE id = ?", [new Date().toISOString(), id]);
+  saveDb();
+}
+
+// 공용 모드에서 다른 PC가 수집한 새 관련 공지 중 아직 메일을 안 보낸 것 (메일 담당 PC가 보냄)
+export function listUnnotifiedMatched(sinceIso, recentDays = 3) {
+  const stmt = db.prepare(`SELECT * FROM posts WHERE relevance = 'matched' AND notified_at IS NULL AND status = '미확인'
+    AND first_seen_at >= ? AND substr(COALESCE(NULLIF(published_at, ''), first_seen_at), 1, 10) >= ?
+    AND NOT EXISTS (SELECT 1 FROM app_meta m WHERE m.key = 'alert_failed:' || posts.id)`);
+  const day = new Date(Date.now() - recentDays * 86400000).toISOString().slice(0, 10);
+  stmt.bind([sinceIso, day]);
+  const rows = [];
+  while (stmt.step()) {
+    const r = stmt.getAsObject();
+    let matches = [], cves = [];
+    try { matches = JSON.parse(r.matched_technologies || "[]"); } catch {}
+    try { cves = JSON.parse(r.cves || "[]"); } catch {}
+    rows.push({ id: r.id, title: r.title, link: r.link, publishedAt: r.published_at, content: r.content, matches, cves });
+  }
+  stmt.free();
+  return rows;
 }
 
 function todayLocal() {
@@ -163,7 +283,9 @@ export function updateStatus(id, status, actionDate, save = true) {
   } else if ((nextStatus === "조치 완료" || nextStatus === "영향 없음") && !nextDate) {
     nextDate = todayLocal();
   }
-  db.run("UPDATE posts SET status = ?, action_date = ? WHERE id = ?", [nextStatus, nextDate, id]);
+  const by = actor();
+  mut("UPDATE posts SET status = ?, action_date = ?, status_by = ?, status_at = ? WHERE id = ?",
+    [nextStatus, nextDate, by || null, by ? new Date().toISOString() : null, id]);
   if (save) saveDb(); // 여러 건을 한꺼번에 바꿀 때는 마지막에 한 번만 저장
   return { status: nextStatus, action_date: nextDate };
 }
@@ -174,7 +296,7 @@ export function recomputeMatches(matchFn) {
   db.run("BEGIN");
   for (const [id, title, content] of rows) {
     const m = matchFn(title, content);
-    db.run("UPDATE posts SET matched_technologies = ?, relevance = ? WHERE id = ?",
+    mut("UPDATE posts SET matched_technologies = ?, relevance = ? WHERE id = ?",
       [JSON.stringify(m), m.length ? "matched" : "unmatched", id]);
   }
   db.run("COMMIT");
@@ -256,7 +378,7 @@ export function getCveScores(cves = []) {
 }
 
 export function upsertCveScore(cve, { score = null, severity = "", version = "", vector = "" } = {}) {
-  db.run(`INSERT INTO cve_scores(cve, score, severity, version, vector, fetched_at) VALUES(?,?,?,?,?,?)
+  mut(`INSERT INTO cve_scores(cve, score, severity, version, vector, fetched_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(cve) DO UPDATE SET score=excluded.score, severity=excluded.severity, version=excluded.version,
       vector=excluded.vector, fetched_at=excluded.fetched_at`,
     [cve, score, severity || "", version || "", vector || "", new Date().toISOString()]);
@@ -301,7 +423,7 @@ export function updatePostSeverities(items = []) {
   if (!items.length) return 0;
   db.run("BEGIN");
   for (const it of items) {
-    db.run("UPDATE posts SET severity = ?, severity_score = ?, severity_source = ?, severity_detail = ? WHERE id = ?",
+    mut("UPDATE posts SET severity = ?, severity_score = ?, severity_source = ?, severity_detail = ? WHERE id = ?",
       [it.severity || "", it.score ?? null, it.source || "", it.detail || "", it.id]);
   }
   db.run("COMMIT");

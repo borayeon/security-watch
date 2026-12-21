@@ -7,6 +7,16 @@ $port = 3080
 $url = "http://127.0.0.1:$port"
 
 New-Item -ItemType Directory -Force -Path "$root\logs" | Out-Null
+# 공용 폴더 모드(공유 폴더에서 여러 PC가 실행)면 로그를 PC별 파일로 (.env SHARED_MODE=on 이거나 \\서버\공유 경로)
+$sharedMode = "auto"
+$envFile = Join-Path $root ".env"
+if (Test-Path $envFile) {
+  foreach ($l in Get-Content $envFile -Encoding UTF8) {
+    if ($l -match '^\s*SHARED_MODE\s*=\s*"?([^"#\s]*)') { $sharedMode = $Matches[1].ToLower() }
+  }
+}
+$isShared = @("on", "true", "1", "yes") -contains $sharedMode -or (-not (@("off", "false", "0", "no") -contains $sharedMode) -and $root.StartsWith("\\"))
+$logFile = if ($isShared) { "logs\server-$env:COMPUTERNAME.log" } else { "logs\server.log" }
 
 function Test-Server {
   try { (Invoke-RestMethod "$url/api/health" -TimeoutSec 2).ok -eq $true } catch { $false }
@@ -38,9 +48,9 @@ function Start-Server {
   # 의존성이 없으면 먼저 설치 (start.bat과 동일하게 동작)
   if (-not (Test-Path (Join-Path $root "node_modules"))) {
     $notify.Text = "Security Watch: 최초 설치 중"
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/c npm install >> logs\server.log 2>&1" -WindowStyle Hidden -WorkingDirectory $root -Wait
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c pushd `"$root`" && npm install >> $logFile 2>&1" -WindowStyle Hidden -WorkingDirectory $root -Wait
   }
-  Start-Process -FilePath "cmd.exe" -ArgumentList "/c node src\server.js >> logs\server.log 2>&1" -WindowStyle Hidden -WorkingDirectory $root
+  Start-Process -FilePath "cmd.exe" -ArgumentList "/c pushd `"$root`" && node src\server.js >> $logFile 2>&1" -WindowStyle Hidden -WorkingDirectory $root
 }
 function Stop-Server {
   # 3080 포트를 쓰는 프로세스 중 Security Watch 서버(node ... src\server.js)만 종료
@@ -82,7 +92,7 @@ $mutex = New-Object System.Threading.Mutex($true, "Global\SecurityWatchTray", [r
 if (-not $created) {
   if (Test-ServerStale) { Stop-Server; Start-Sleep 1 }
   if (-not (Test-Server)) {
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/c node src\server.js >> logs\server.log 2>&1" -WindowStyle Hidden -WorkingDirectory $root
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c pushd `"$root`" && node src\server.js >> $logFile 2>&1" -WindowStyle Hidden -WorkingDirectory $root
     [void](Wait-Server)
   }
   Open-Dashboard
@@ -115,10 +125,15 @@ $notify.ContextMenuStrip = $menu
 $notify.add_DoubleClick({ Open-Dashboard })
 
 $script:lastState = $null
+$script:failCount = 0
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000
 $timer.add_Tick({
-  $ok = Test-Server
+  # 수집·계산 중 잠깐 응답이 늦은 것을 '중지됨'으로 보지 않음: 5초 기다리고, 3번 연속(약 15초) 실패해야 중지로 표시
+  $alive = $false
+  try { $alive = (Invoke-RestMethod "$url/api/health" -TimeoutSec 5).ok -eq $true } catch { $alive = $false }
+  if ($alive) { $script:failCount = 0 } else { $script:failCount++ }
+  $ok = $alive -or ($script:failCount -lt 3 -and $script:lastState -eq $true)
   if ($ok) {
     $notify.Icon = $iconOn; $notify.Text = "Security Watch: 구동 중"; $statusItem.Text = "상태: 구동 중 ($url)"
   } else {

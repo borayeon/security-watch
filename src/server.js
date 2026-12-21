@@ -4,9 +4,9 @@ import cron from "node-cron";
 import fs from "node:fs";
 import path from "node:path";
 import sea from "node:sea";
-import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta } from "./db.js";
+import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, refreshIfChanged, listUnnotifiedMatched, updateNotified } from "./db.js";
 import { matchTechnologies, techMatches, keywords } from "./matcher.js";
-import { getSystems, saveSystems, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
+import { getSystems, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
 import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
@@ -16,10 +16,31 @@ import { summarizeOverview } from "./summary.js";
 import { sendDueDigest, sendTestMail } from "./notifier.js";
 import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agents.js";
 import { EDITION, EDITION_NAME, features } from "./edition.js";
-import { getSettings, mailPublic, saveMail } from "./settings.js";
+import { getSettings, mailPublic, saveMail, isMailSender, sharedSettingsInfo } from "./settings.js";
+import { sharedMode, actor, pcId, withLock } from "./shared.js";
+import { sendAlert } from "./notifier.js";
+import { buildBackup, backupSummary, restoreBackup, applyPendingStates, autoBackup, listBackupFiles, backupDir } from "./backup.js";
 import "../public/version-guide.js"; // globalThis.pickVersion / versionGuideFor (화면과 같은 버전 변환 규칙)
 
 const app = express();
+
+// 서버가 잠깐 멈추면(트레이가 '중지됨'으로 보는 원인) 무엇을 하던 중이었는지 로그에 남김
+const activeRequests = new Map(); let reqSeq = 0;
+app.use((req, res, next) => {
+  const id = ++reqSeq;
+  activeRequests.set(id, `${req.method} ${req.path}`);
+  res.on("close", () => activeRequests.delete(id));
+  next();
+});
+let lagLast = Date.now();
+setInterval(() => {
+  const now = Date.now(), lag = now - lagLast - 500;
+  lagLast = now;
+  if (lag > 1500) {
+    const busy = [collecting && "수집", backfilling && "지난 공지 가져오기", isEnriching() && "CVSS 조회"].filter(Boolean).join(", ") || "-";
+    console.warn(`[LAG] 서버가 ${(lag / 1000).toFixed(1)}초 동안 응답하지 못했습니다 · 진행 중: ${busy} · 요청: ${[...activeRequests.values()].slice(0, 5).join(", ") || "-"}`);
+  }
+}, 500).unref();
 const port = Number(process.env.PORT || 3080);
 const host = process.env.HOST || "127.0.0.1";
 const STATUSES = ["미확인", "확인 중", "조치 필요", "조치 완료", "영향 없음"];
@@ -64,6 +85,7 @@ function targetInfo(t, openPosts) {
     targetSource: manual ? "manual" : (autoVer ? "auto" : ""),
     autoTarget: autoVer,
     autoTargetPost: autoVer ? auto.post : "",
+    autoTargetKb: autoVer && !manual ? auto.kb || "" : "",
     patched: !effective && !!auto?.patched
   };
 }
@@ -152,7 +174,9 @@ function overview() {
   const agents = getAgents();
   const matched = allPosts.filter(p => p.relevance === "matched");
   const byId = new Map(matched.map(p => [p.id, p]));
-  return getSystems().map(s => {
+  const systemsList = getSystems();
+  overviewRev = lastSystemsRev();
+  return systemsList.map(s => {
     const techs = (s.techs || []).map(t => {
       const open = openPostsFor(t, matched);
       const related = open
@@ -167,14 +191,17 @@ function overview() {
           first_seen_at: first_seen_at || ""
         }))
         .map(p => ({ ...p, due: p.impact.verdict === "safe" ? "" : dueDateOf(p) }))
-        // 심각도 등급 → CVSS 점수 → 최신 게시일 순으로 높은 공지를 위로
-        .sort((a, b) => severityRank(b.severity) - severityRank(a.severity)
+        // 실제로 영향이 있는 공지(취약) → 심각도 등급 → CVSS 점수 → 최신 게시일 순으로 위로
+        .sort((a, b) => (b.impact.verdict === "vulnerable") - (a.impact.verdict === "vulnerable")
+          || severityRank(b.severity) - severityRank(a.severity)
           || (b.severityScore ?? -1) - (a.severityScore ?? -1)
           || String(b.published_at || "").localeCompare(String(a.published_at || "")));
       const target = targetInfo(t, open);
       const update = !!target.effectiveTarget;
-      const maxSeverity = related[0]?.severity || "";
-      const maxSeverityScore = related[0]?.severityScore ?? null;
+      // 가장 높은 심각도 (목록은 '취약' 공지가 위로 오므로 따로 계산)
+      const top = [...related].sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.severityScore ?? -1) - (a.severityScore ?? -1))[0];
+      const maxSeverity = top?.severity || "";
+      const maxSeverityScore = top?.severityScore ?? null;
       const handled = Object.entries(t.acks || {}).map(([id, a]) => ({
         id, title: byId.get(id)?.title || "(삭제된 공지)", link: byId.get(id)?.link || "", ...a
       }));
@@ -236,13 +263,32 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: "1mb" }));
+// 백업 가져오기만 큰 본문 허용 (처리 이력이 많으면 수 MB)
+const jsonSmall = express.json({ limit: "1mb" });
+const jsonLarge = express.json({ limit: "30mb" });
+app.use((req, res, next) => (req.path === "/api/backup/restore" ? jsonLarge : jsonSmall)(req, res, next));
+// 공용 폴더 모드: 요청마다 다른 PC가 저장한 최신 DB인지 확인하고,
+// 시스템 목록을 돌려줄 때는 그 목록의 판(rev)을 같이 알려 줌 (화면이 저장할 때 다시 보냄 → 동시 편집 합치기)
+let overviewRev = "";
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/")) return next();
+  if (sharedMode) refreshIfChanged();
+  overviewRev = "";
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (overviewRev && (Array.isArray(body) || Array.isArray(body?.systems))) res.set("X-Systems-Rev", overviewRev);
+    return json(body);
+  };
+  next();
+});
+// 화면 파일은 매번 새 버전인지 확인 (프로그램을 업데이트한 뒤 예전 화면이 남아 있지 않게)
+const staticOpts = { setHeaders: (res) => res.setHeader("Cache-Control", "no-cache") };
 const publicDir = path.join(appHome, "public");
 const fallbackPublicDir = path.join(codeRoot, "public");
 if (fs.existsSync(publicDir)) {
-  app.use(express.static(publicDir));
+  app.use(express.static(publicDir, staticOpts));
 } else if (!isSea() && fs.existsSync(fallbackPublicDir)) {
-  app.use(express.static(fallbackPublicDir));
+  app.use(express.static(fallbackPublicDir, staticOpts));
 }
 if (isSea()) {
   const seaAssets = new Map([
@@ -256,7 +302,7 @@ if (isSea()) {
   app.get([...seaAssets.keys()], (req, res, next) => {
     const entry = seaAssets.get(req.path);
     if (!entry) return next();
-    res.type(entry.type).send(Buffer.from(sea.getRawAsset(entry.key)));
+    res.set("Cache-Control", "no-cache").type(entry.type).send(Buffer.from(sea.getRawAsset(entry.key)));
   });
 }
 
@@ -272,11 +318,47 @@ app.get("/api/changelog", (_req, res) => {
 
 let collecting = false;
 let lastError = null; // { at, message }
-async function runCollection() {
+// 공용 모드: 다른 PC가 수집한 새 관련 공지의 알림 메일은 메일 담당 PC가 보냄
+async function sweepAlerts() {
+  if (!sharedMode || !isMailSender()) return 0;
+  const since = getMeta("alert_sweep_since");
+  if (!since) { setMeta("alert_sweep_since", new Date().toISOString()); return 0; }
+  let sent = 0;
+  for (const post of listUnnotifiedMatched(since)) {
+    try { if (await sendAlert(post)) { updateNotified(post.id); sent++; } }
+    catch (err) { console.error(`[MAIL] 발송 실패: ${err.message}`); setMeta(`alert_failed:${post.id}`, new Date().toISOString()); }
+  }
+  return sent;
+}
+// 공용 모드: 다른 PC가 방금 수집했거나 수집 중이면 정기 수집은 건너뜀 (직접 누른 '지금 수집'은 실행)
+const COLLECT_GAP_MS = Math.max(60, (pollEveryMinOf() * 60) - 60) * 1000;
+function pollEveryMinOf() { return Number(String(process.env.POLL_CRON || "*/5 * * * *").match(/^\*\/(\d+) \* \* \* \*$/)?.[1]) || 5; }
+function collectedRecentlyByOther() {
+  const by = getMeta("last_collect_by") || "", at = Date.parse(getMeta("last_collect_start") || "");
+  return !!by && by !== pcId() && Number.isFinite(at) && Date.now() - at < COLLECT_GAP_MS;
+}
+async function runCollection({ manual = false } = {}) {
   if (collecting) return { skipped: true };
+  // 잠금 안에서 '내가 수집한다'고 먼저 기록해 두어 여러 PC가 동시에 켜져도 한 곳만 수집
+  if (sharedMode) {
+    let mine = false;
+    try {
+      mine = withLock(() => {
+        refreshIfChanged();
+        if (!manual && collectedRecentlyByOther()) return false;
+        setMeta("last_collect_start", new Date().toISOString(), false);
+        setMeta("last_collect_by", pcId());
+        return true;
+      }, { waitMs: 3000 });
+    } catch { mine = false; }
+    if (!mine) { await sweepAlerts(); return { skipped: true, by: getMeta("last_collect_by") }; }
+  }
   collecting = true;
   try {
     const result = await collectKisa();
+    await sweepAlerts();
+    if (applyPendingStates()) afterVersionChange();
+    try { autoBackup(); } catch (err) { console.warn("[BACKUP] 자동 백업 실패:", err.message); }
     setMeta("last_collect_at", new Date().toISOString());
     lastError = null;
     recomputeSeverities();
@@ -296,7 +378,7 @@ function queueBackfill(opts) {
     backfilling = true;
     try {
       const r = await backfillKisa(opts);
-      if (r.inserted) { recomputeSeverities(); runSeverityLookup(); }
+      if (r.inserted) { recomputeSeverities(); runSeverityLookup(); if (applyPendingStates()) afterVersionChange(); }
       return r;
     } finally { backfilling = false; }
   });
@@ -358,8 +440,13 @@ app.get("/api/health", (_req, res) => res.json({
   backfilling,
   lastCollectAt: getMeta("last_collect_at") || "",
   lastErrorAt: lastError?.at || "",
-  lastError: lastError?.message || ""
+  lastError: lastError?.message || "",
+  shared: sharedMode ? { on: true, user: actor(), pc: pcId(), ...sharedSettingsInfo(), lastCollectBy: getMeta("last_collect_by") || "" } : { on: false },
+  rev: dataRevNow()
 }));
+// 공용 모드 화면 자동 새로 고침용: 데이터(DB·시스템 목록)가 바뀌면 값이 바뀜
+function dataRevNow() { return `${getDataRev()}:${systemsRev()}`; }
+app.get("/api/rev", (_req, res) => res.json({ rev: dataRevNow() }));
 app.get("/api/stats", (_req, res) => res.json(buildStats()));
 app.get("/api/alerts/tray", (_req, res) => {
   const sevMap = { critical: "긴급", high: "높음", medium: "중간", low: "낮음" };
@@ -385,7 +472,7 @@ app.get("/api/alerts/tray", (_req, res) => {
 });
 app.post("/api/refresh", (_req, res) => {
   try {
-    syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
+    if (!sharedMode) syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
     recompute();
     recomputeSeverities();
     const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
@@ -414,7 +501,22 @@ app.get("/api/posts", (req, res) => {
   if (req.query.fields === "brief") {
     return res.json(rows.map(({ content, extracted_versions, cves, ...rest }) => ({ ...rest, cves: (cves || []).slice(0, 6), cve_count: (cves || []).length })));
   }
-  res.json(rows);
+  // 일치한 기술마다 이 공지가 실제로 해당하는지 (취약 / 해당 없음 / 확인 필요): 목록에서 바로 판단할 수 있게
+  const byName = new Map();
+  for (const sys of getSystems()) for (const t of sys.techs || []) {
+    const k = String(t.name || "").trim().toLowerCase();
+    byName.set(k, [...(byName.get(k) || []), t]);
+  }
+  res.json(rows.map(p => ({
+    ...p,
+    matched_technologies: (p.matched_technologies || []).map(m => {
+      const vs = (byName.get(String(m.name || "").trim().toLowerCase()) || []).map(t => impactVerdict(t, p));
+      if (!vs.length) return m;
+      const vuln = vs.find(v => v.verdict === "vulnerable");
+      const verdict = vuln ? "vulnerable" : vs.every(v => v.verdict === "safe") ? "safe" : "unknown";
+      return { ...m, impact: { verdict, fixed: vuln?.fixed || "" } };
+    })
+  })));
 });
 app.patch("/api/posts/:id/status", (req, res) => {
   const { status, actionDate } = req.body || {};
@@ -472,7 +574,7 @@ app.get("/api/version-guide", (req, res) => {
 app.put("/api/systems", (req, res) => {
   try {
     const before = techNames(getSystems());
-    const saved = saveSystems(req.body);
+    const saved = saveSystemsMerged(req.body, String(req.get("X-Base-Rev") || ""));
     pruneAgents(saved.map(s => s.id));
     recompute();
     const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
@@ -516,6 +618,23 @@ app.post("/api/agents/:sid/held", (req, res) => {
       afterVersionChange();
     }
     res.json({ ok: true, systems: overview() });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+// 백업 내보내기·가져오기 (시스템·처리 기록 + 공지 상태 + 화면 설정, 메일 비밀번호 제외)
+app.get("/api/backup", (_req, res) => {
+  const b = buildBackup();
+  const day = new Date().toLocaleDateString("sv-SE");
+  res.setHeader("Content-Disposition", `attachment; filename="security-watch-backup-${day}.json"`);
+  res.type("application/json").send(JSON.stringify(b, null, 2));
+});
+app.get("/api/backup/info", (_req, res) => res.json({ dir: backupDir(), files: listBackupFiles().slice(0, 20), current: backupSummary(buildBackup()), lastAuto: getMeta("last_auto_backup_day") || "" }));
+app.post("/api/backup/restore", (req, res) => {
+  try {
+    const r = restoreBackup(req.body);
+    pruneAgents(getSystems().map(s => s.id));
+    afterVersionChange();
+    res.json({ ok: true, ...r });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
@@ -597,7 +716,7 @@ app.post("/api/backfill", async (req, res) => {
   catch (error) { res.status(502).json({ error: error.message }); }
 });
 app.post("/api/collect", async (_req, res) => {
-  try { res.json(await runCollection()); }
+  try { res.json(await runCollection({ manual: true })); }
   catch (error) { console.error("[RSS]", error); res.status(502).json({ error: error.message }); }
 });
 
@@ -640,7 +759,7 @@ async function start() {
   if (typeof __SW_EDITION__ === "undefined" || __SW_EDITION__ >= 3) {
     if (features.receiverRequested) receiver = (await import("./receiver.js")).setupReceiver(app, ctx);
   }
-  syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
+  if (!sharedMode) syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
   recompute();
   recomputeSeverities();
   const server = app.listen(port, host, () => {

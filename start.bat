@@ -1,6 +1,7 @@
 @echo off
 chcp 65001 > nul
-cd /d "%~dp0"
+rem 공유 폴더(\\서버\공유)에서도 실행되도록 cd 대신 pushd
+pushd "%~dp0"
 if not exist node_modules (
   echo [설치] npm install 실행 중...
   call npm install
