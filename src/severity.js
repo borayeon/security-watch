@@ -1,6 +1,6 @@
 // 보안공지 심각도 분류
 // 우선순위: NVD CVSS 점수 > KISA 본문에 적힌 CVSS 점수 > 키워드 추정
-import { getCveScores, upsertCveScore, listCvesWithoutScore, listPostsForSeverity, updatePostSeverities } from "./db.js";
+import { getCveScores, upsertCveScore, listCvesWithoutScore, listPostsForSeverity, updatePostSeverities, saveDb } from "./db.js";
 
 export const LEVELS = [
   { key: "critical", label: "긴급", min: 9.0, rank: 4 },
@@ -128,8 +128,9 @@ export async function enrichCveScores({ limit = 40, fetchImpl = fetch, delayMs }
       try {
         const r = await fetchNvdScore(cve, { fetchImpl });
         if (r) {
-          upsertCveScore(cve, { ...r, severity: levelFromScore(r.score) });
+          upsertCveScore(cve, { ...r, severity: levelFromScore(r.score) }, false);
           fetched++;
+          if (fetched % 10 === 0) saveDb(); // 한 건마다 저장하지 않고 10건씩 묶어서 저장
         }
       } catch (err) {
         failed++;
@@ -140,6 +141,7 @@ export async function enrichCveScores({ limit = 40, fetchImpl = fetch, delayMs }
     }
   } finally {
     enriching = false;
+    if (fetched) saveDb();
   }
   const updated = recomputeSeverities();
   if (fetched || failed) console.log(`[NVD] CVSS 조회 ${fetched}건 / 실패 ${failed}건`);

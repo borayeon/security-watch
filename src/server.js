@@ -4,7 +4,7 @@ import cron from "node-cron";
 import fs from "node:fs";
 import path from "node:path";
 import sea from "node:sea";
-import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, refreshIfChanged, listUnnotifiedMatched, updateNotified } from "./db.js";
+import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
 import { matchTechnologies, techMatches, keywords } from "./matcher.js";
 import { getSystems, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
 import { collectKisa, backfillKisa } from "./collector.js";
@@ -272,7 +272,7 @@ app.use((req, res, next) => (req.path === "/api/backup/restore" ? jsonLarge : js
 let overviewRev = "";
 app.use((req, res, next) => {
   if (!req.path.startsWith("/api/")) return next();
-  if (sharedMode) refreshIfChanged();
+  if (sharedMode) refreshInBackground(); // 다른 PC 변경은 백그라운드로 읽고, 화면은 /api/rev로 새로 고침
   overviewRev = "";
   const json = res.json.bind(res);
   res.json = (body) => {
@@ -349,9 +349,10 @@ async function runCollection({ manual = false } = {}) {
         refreshIfChanged();
         if (!manual && collectedRecentlyByOther()) return false;
         setMeta("last_collect_start", new Date().toISOString(), false);
-        setMeta("last_collect_by", pcId());
+        setMeta("last_collect_by", pcId(), false);
+        flushDb(); // 다른 PC가 바로 볼 수 있게 잠금 안에서 저장
         return true;
-      }, { waitMs: 3000 });
+      }, { waitMs: 1000 });
     } catch { mine = false; }
     if (!mine) { await sweepAlerts(); return { skipped: true, by: getMeta("last_collect_by") }; }
   }
@@ -807,7 +808,7 @@ async function start() {
     try { localTask?.stop(); } catch {}
     try { receiver?.close(); } catch {}
     try { task.stop(); } catch {}
-    try { saveDb(); } catch {}
+    try { flushDb(); } catch {}
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   };

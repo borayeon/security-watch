@@ -15,7 +15,10 @@ let db;
 let pendingOps = [];
 let diskStamp = "";      // 마지막으로 읽거나 쓴 DB 파일 상태
 let dataRev = 0;         // 데이터가 바뀔 때마다 증가 (화면 자동 새로 고침용)
-let retryTimer = null;
+let flushTimer = null;
+let refreshing = false;
+// 공용 폴더 저장은 몇 MB짜리 파일을 네트워크로 쓰는 일이라, 바뀐 것을 잠시 모았다가 한 번에 저장
+const FLUSH_DELAY_MS = Number(process.env.SHARED_FLUSH_MS) || 1500;
 function mut(sql, params) {
   db.run(sql, params);
   if (sharedMode) pendingOps.push([sql, params]);
@@ -24,7 +27,10 @@ function mut(sql, params) {
 export const getDataRev = () => dataRev;
 function loadFromDisk() {
   const stamp = fileStamp(dbFile);
-  const next = new SQL.Database(fs.readFileSync(dbFile));
+  applyFile(fs.readFileSync(dbFile), stamp);
+}
+function applyFile(buf, stamp) {
+  const next = new SQL.Database(buf);
   migrate(next); // 예전 버전 PC가 저장한 파일이면 새 칸 추가
   if (pendingOps.length) {
     next.run("BEGIN");
@@ -38,7 +44,20 @@ function loadFromDisk() {
   diskStamp = stamp;
   dataRev++;
 }
-// 다른 PC가 DB를 저장했으면 다시 읽음 (내 저장 안 된 변경은 그 위에 다시 적용)
+// 다른 PC가 DB를 저장했으면 화면을 멈추지 않게 백그라운드로 읽어서 바꿈
+export function refreshInBackground() {
+  if (!sharedMode || !db || refreshing) return;
+  const stamp = fileStamp(dbFile);
+  if (!stamp || stamp === diskStamp) return;
+  refreshing = true;
+  fs.promises.readFile(dbFile).then(buf => {
+    // 읽는 사이 파일이 또 바뀌었거나 이미 읽었으면 다음 차례에
+    if (fileStamp(dbFile) !== stamp || diskStamp === stamp) return;
+    applyFile(buf, stamp);
+  }).catch(err => console.warn("[SHARED] 최신 DB 읽기 실패:", err.message))
+    .finally(() => { refreshing = false; });
+}
+// 다른 PC가 DB를 저장했으면 바로 다시 읽음 (잠금 안에서 최신 상태가 꼭 필요할 때만)
 export function refreshIfChanged() {
   if (!sharedMode || !db) return false;
   const now = fileStamp(dbFile);
@@ -46,13 +65,13 @@ export function refreshIfChanged() {
   try { loadFromDisk(); return true; }
   catch (err) { console.warn("[SHARED] 최신 DB 읽기 실패:", err.message); return false; }
 }
-function syncToDisk() {
+function syncToDisk(waitMs) {
   withLock(() => {
     if (fs.existsSync(dbFile) && fileStamp(dbFile) !== diskStamp) loadFromDisk();
     writeFileAtomic(dbFile, Buffer.from(db.export()));
     diskStamp = fileStamp(dbFile);
     pendingOps = [];
-  }, { waitMs: 3000 }); // 오래 기다리면 화면이 멈추므로 3초까지만 기다리고 나머지는 잠시 후 다시 저장
+  }, { waitMs }); // 기다리는 동안 화면이 멈추므로 짧게만 기다리고, 못 하면 잠시 후 다시 저장
 }
 
 // 표 만들기 + 예전 파일에 없는 칸 추가 (바꾼 게 있으면 true)
@@ -123,21 +142,34 @@ export async function initDb() {
     diskStamp = fileStamp(dbFile);
   });
   // 몇 초마다 다른 PC의 변경 확인 + 못 한 저장 다시 시도
-  setInterval(() => { if (pendingOps.length) saveDb(); else refreshIfChanged(); }, 3000).unref();
+  setInterval(() => { if (pendingOps.length) saveDb(); else refreshInBackground(); }, 3000).unref();
 }
 
 export function saveDb() {
   if (!db) return;
   if (!sharedMode) { writeFileAtomic(dbFile, Buffer.from(db.export())); return; }
-  if (!pendingOps.length) { refreshIfChanged(); return; }
-  try { syncToDisk(); }
+  if (!pendingOps.length || flushTimer) return;
+  flushTimer = setTimeout(() => { flushTimer = null; flushShared(500); }, FLUSH_DELAY_MS);
+}
+function flushShared(waitMs) {
+  if (!pendingOps.length) return true;
+  try { syncToDisk(waitMs); return true; }
   catch (err) {
     // 잠금을 못 얻었거나 쓰기 실패: 변경은 메모리에 두고 잠시 후 다시 저장
     if (!(err instanceof LockBusyError)) console.warn("[SHARED] DB 저장 실패, 다시 시도합니다:", err.message);
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(saveDb, 2000);
-    retryTimer.unref?.();
+    if (!flushTimer) {
+      flushTimer = setTimeout(() => { flushTimer = null; flushShared(500); }, 2000);
+      flushTimer.unref?.();
+    }
+    return false;
   }
+}
+// 끄기 전처럼 모아 둔 변경을 바로 저장해야 할 때
+export function flushDb() {
+  if (!db) return true;
+  if (!sharedMode) { writeFileAtomic(dbFile, Buffer.from(db.export())); return true; }
+  clearTimeout(flushTimer); flushTimer = null;
+  return flushShared(5000);
 }
 
 export function getSqliteVersion() {
@@ -377,12 +409,12 @@ export function getCveScores(cves = []) {
   return map;
 }
 
-export function upsertCveScore(cve, { score = null, severity = "", version = "", vector = "" } = {}) {
+export function upsertCveScore(cve, { score = null, severity = "", version = "", vector = "" } = {}, save = true) {
   mut(`INSERT INTO cve_scores(cve, score, severity, version, vector, fetched_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(cve) DO UPDATE SET score=excluded.score, severity=excluded.severity, version=excluded.version,
       vector=excluded.vector, fetched_at=excluded.fetched_at`,
     [cve, score, severity || "", version || "", vector || "", new Date().toISOString()]);
-  saveDb();
+  if (save) saveDb();
 }
 
 // 아직 조회하지 않았거나, 점수가 없어서 재조회 시점이 지난 CVE (최근 공지 우선)
