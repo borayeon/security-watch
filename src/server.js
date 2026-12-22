@@ -297,7 +297,9 @@ if (isSea()) {
     ["/app.js", { key: "public/app.js", type: "application/javascript; charset=utf-8" }],
     ["/version-guide.js", { key: "public/version-guide.js", type: "application/javascript; charset=utf-8" }],
     ["/style.css", { key: "public/style.css", type: "text/css; charset=utf-8" }],
-    ["/favicon.svg", { key: "public/favicon.svg", type: "image/svg+xml" }]
+    ["/favicon.svg", { key: "public/favicon.svg", type: "image/svg+xml" }],
+    ["/favicon.ico", { key: "public/favicon.ico", type: "image/x-icon" }],
+    ["/icon-256.png", { key: "public/icon-256.png", type: "image/png" }]
   ]);
   app.get([...seaAssets.keys()], (req, res, next) => {
     const entry = seaAssets.get(req.path);

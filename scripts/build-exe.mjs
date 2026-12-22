@@ -82,7 +82,9 @@ const seaConfig = {
     "public/app.js": path.join(root, "public", "app.js"),
     "public/version-guide.js": path.join(root, "public", "version-guide.js"),
     "public/style.css": path.join(root, "public", "style.css"),
-    "public/favicon.svg": path.join(root, "public", "favicon.svg")
+    "public/favicon.svg": path.join(root, "public", "favicon.svg"),
+    "public/favicon.ico": path.join(root, "public", "favicon.ico"),
+    "public/icon-256.png": path.join(root, "public", "icon-256.png")
   }
 };
 const seaConfigFile = path.join(eDir, "sea-config.json");
