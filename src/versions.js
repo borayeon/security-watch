@@ -55,11 +55,35 @@ function specificHit(tech, product) {
   return keywords(tech).some(k => !GENERIC_KEYWORDS.has(k) &&
     new RegExp(`(^|[^a-z0-9])${reEsc(k)}(?=$|[^a-z0-9])`).test(product));
 }
+// 기술 이름에서 에디션 단어를 뺀 핵심 이름 (Windows 11 Pro → windows 11, Windows Server 2025 Datacenter → windows server 2025)
+const EDITION_WORD = /\s+(pro|professional|enterprise|home|education|standard|datacenter|essentials|ltsc|core)$/;
+function coreName(tech) {
+  let n = String(tech?.name || "").trim().toLowerCase();
+  while (EDITION_WORD.test(n)) n = n.replace(EDITION_WORD, "");
+  return n;
+}
+// 괄호 안(지원 플랫폼 표기)에서만 기술 이름이 걸린 행인지
+// 예: NVIDIA 'Virtual GPU Manager (Azure Local, Windows Server)'는 NVIDIA 제품이라 Windows Server 버전이 아님
+//     MS 'Microsoft IIS (Windows Server 2025)'는 OS 빌드 번호 표라 Windows Server 2025 행으로 씀
+function onlyInQualifier(tech, prod) {
+  const head = prod.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  return !(head && techMatches(head, tech) && specificHit(tech, head));
+}
 function productRows(tech, rows) {
+  const core = coreName(tech);
+  const coreRe = core ? new RegExp(`(^|[^a-z0-9])${reEsc(core)}(?=$|[^a-z0-9])`) : null;
   const hits = rows.filter(v => {
     const prod = String(v.product || "").trim().toLowerCase();
-    return prod && techMatches(prod, tech) && specificHit(tech, prod);
+    if (!prod || !techMatches(prod, tech) || !specificHit(tech, prod)) return false;
+    // 괄호 안에서만 걸렸으면 괄호 안에 기술의 정확한 이름(에디션 제외)이 있을 때만 사용
+    return !onlyInQualifier(tech, prod) || (coreRe && coreRe.test(prod));
   });
+  // MS 표의 Hotpatch 행은 Hotpatch를 쓰는 서버용 빌드: 일반 행이 있으면 기술 이름에 hotpatch가 없을 때 뺌
+  const wantsHotpatch = keywords(tech).some(k => /hotpatch/.test(k)) || /hotpatch/i.test(String(tech?.name || ""));
+  if (!wantsHotpatch) {
+    const isHot = (v) => /hotpatch/i.test(String(v.product || "")) && !/hotpatchs*포함/i.test(String(v.product || ""));
+    if (hits.some(v => !isHot(v))) for (let i = hits.length - 1; i >= 0; i--) if (isHot(hits[i])) hits.splice(i, 1);
+  }
   const name = String(tech?.name || "").trim().toLowerCase();
   if (!name) return hits;
   const re = new RegExp(`(^|[^a-z0-9])${reEsc(name)}(?=$|[^a-z0-9])`);

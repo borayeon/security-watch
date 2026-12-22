@@ -660,3 +660,20 @@ test("공용 폴더 모드: 동시 편집 합치기 (서로 다른 칸은 둘 �
   assert.equal(out[0].techs[1].currentVersion, "8.2");
   assert.deepEqual(out[0].techs[0].acks, { p1: { status: "done" } });
 });
+
+test("OS 기술: 괄호 안 플랫폼 표기만 같은 다른 회사 제품 행은 쓰지 않음, Hotpatch 행은 일반 행이 있으면 제외", async () => {
+  const { kisaVersionExamples, autoTargetVersion, impactVerdict } = await import("../src/versions.js");
+  const nvidia = { published_at: "2026-12-07", extracted_versions: [
+    { product: "Virtual GPU Manager (Azure Local, Windows Server)", affected: "vGPU 19.5(582.51) 이하", fixed: "vGPU 19.6(582.78)" }] };
+  const ms = { published_at: "2026-12-11", extracted_versions: [
+    { product: "Microsoft IIS (Windows Server 2025)", affected: "26100.34034 미만", fixed: "26100.34034 이상" },
+    { product: "Microsoft IIS (Windows Server 2025 Hotpatch)", affected: "26100.33922 미만", fixed: "26100.33922 이상" },
+    { product: "Microsoft IIS (Windows 10 1607, Windows Server 2016)", affected: "14393.9784 미만", fixed: "14393.9784 이상" }] };
+  const ws25 = { name: "Windows Server 2025", aliases: [], currentVersion: "26100.30000" };
+  const g = kisaVersionExamples(ws25, [nvidia, nvidia, ms]);
+  assert.equal(g.kind, "build");
+  assert.deepEqual(g.examples.map(e => e.ver), ["26100.34034"]);
+  assert.equal(autoTargetVersion(ws25, [nvidia, ms]).ver, "26100.34034");
+  assert.equal(impactVerdict(ws25, nvidia).verdict, "unknown");
+  assert.equal(autoTargetVersion({ name: "Windows Server 2016 Standard", aliases: [], currentVersion: "14393.7515" }, [nvidia, ms]).ver, "14393.9784");
+});

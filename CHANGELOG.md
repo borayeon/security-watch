@@ -4,6 +4,16 @@ Security Watch의 변경 내역입니다. 최신 변경이 위에 있습니다.
 
 ---
 
+## 2026-12-22
+
+### 고친 점
+
+- **Windows Server의 버전 안내에 NVIDIA 드라이버 번호가 섞이던 문제**: NVIDIA 'Virtual GPU Manager (Azure Local, Windows Server)'처럼 괄호 안에 지원 OS로만 적힌 다른 회사 제품의 버전(19.6, 582.78 등)을 Windows Server의 버전 예시로 써서, '버전 번호로 표기' 경고와 'OS 빌드 번호로 입력' 안내가 함께 나왔습니다. 이제 괄호 안에서만 이름이 걸린 행은 괄호 안에 기술의 정확한 이름(예: Windows Server 2025, 에디션 단어 제외)이 있을 때만 씁니다. MS 공지의 'Microsoft IIS (Windows Server 2025)' 같은 OS 빌드 표는 그대로 씁니다.
+- MS 공지 표에 일반 빌드와 Hotpatch 빌드가 같이 있으면, 기술 이름에 Hotpatch가 없는 한 일반 빌드를 업데이트할 버전으로 씁니다. (예: Windows Server 2025 → `26100.34034`, Hotpatch용 `26100.33922` 아님)
+- 대시보드 창(Edge 앱 창)의 작업 표시줄 아이콘이 예전 아이콘으로 보이던 문제: 화면에 ico·png 아이콘을 추가했습니다.
+
+---
+
 ## 2026-12-21
 
 ### 새 기능
