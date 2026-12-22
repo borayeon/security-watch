@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import sea from "node:sea";
 import { appHome, isSea, writeFileAtomic } from "./paths.js";
-import { sharedMode, withLock, fileStamp, actor, LockBusyError } from "./shared.js";
+import { sharedMode, withLock, fileStamp, actor, pcId, LockBusyError } from "./shared.js";
 
 const dataDir = path.join(appHome, "data");
 const dbFile = process.env.DB_FILE ? path.resolve(process.env.DB_FILE) : path.join(dataDir, "security-watch.sqlite");
@@ -13,7 +13,19 @@ let SQL;
 let db;
 // 공용 폴더 모드: 내가 바꾼 SQL을 모아 두었다가, 저장할 때 다른 PC가 먼저 저장한 최신 파일에 다시 적용
 let pendingOps = [];
-let diskStamp = "";      // 마지막으로 읽거나 쓴 DB 파일 상태
+let diskStamp = "";      // 마지막으로 읽거나 쓴 DB 파일 상태 (크기·수정 시각)
+let diskRev = "";        // 마지막으로 읽거나 쓴 DB의 저장 번호 (.rev 파일 내용)
+// Windows는 공유 폴더 파일의 크기·수정 시각을 10초쯤 기억해 두므로, 다른 PC가 막 저장한 것을 못 알아챌 수 있음
+// → 저장할 때마다 작은 .rev 파일에 새 번호를 쓰고, 바뀌었는지는 그 내용을 읽어서 판단
+const revFile = dbFile + ".rev";
+const readRev = () => { try { return fs.readFileSync(revFile, "utf8").trim(); } catch { return ""; } };
+const diskChanged = () => readRev() !== diskRev || fileStamp(dbFile) !== diskStamp;
+function writeDbFile() {
+  writeFileAtomic(dbFile, Buffer.from(db.export()));
+  diskRev = `${pcId()}@${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  writeFileAtomic(revFile, diskRev);
+  diskStamp = fileStamp(dbFile);
+}
 let dataRev = 0;         // 데이터가 바뀔 때마다 증가 (화면 자동 새로 고침용)
 let flushTimer = null;
 let refreshing = false;
@@ -26,10 +38,10 @@ function mut(sql, params) {
 }
 export const getDataRev = () => dataRev;
 function loadFromDisk() {
-  const stamp = fileStamp(dbFile);
-  applyFile(fs.readFileSync(dbFile), stamp);
+  const rev = readRev(), stamp = fileStamp(dbFile);
+  applyFile(fs.readFileSync(dbFile), stamp, rev);
 }
-function applyFile(buf, stamp) {
+function applyFile(buf, stamp, rev) {
   const next = new SQL.Database(buf);
   migrate(next); // 예전 버전 PC가 저장한 파일이면 새 칸 추가
   if (pendingOps.length) {
@@ -42,34 +54,33 @@ function applyFile(buf, stamp) {
   try { db?.close(); } catch {}
   db = next;
   diskStamp = stamp;
+  diskRev = rev;
   dataRev++;
 }
 // 다른 PC가 DB를 저장했으면 화면을 멈추지 않게 백그라운드로 읽어서 바꿈
 export function refreshInBackground() {
   if (!sharedMode || !db || refreshing) return;
-  const stamp = fileStamp(dbFile);
-  if (!stamp || stamp === diskStamp) return;
+  const rev = readRev(), stamp = fileStamp(dbFile);
+  if (!stamp || (rev === diskRev && stamp === diskStamp)) return;
   refreshing = true;
   fs.promises.readFile(dbFile).then(buf => {
-    // 읽는 사이 파일이 또 바뀌었거나 이미 읽었으면 다음 차례에
-    if (fileStamp(dbFile) !== stamp || diskStamp === stamp) return;
-    applyFile(buf, stamp);
+    // 읽는 사이 다른 PC가 또 저장했거나 그 사이 내가 이미 읽었으면 다음 차례에
+    if (readRev() !== rev || (rev === diskRev && stamp === diskStamp)) return;
+    applyFile(buf, fileStamp(dbFile), rev);
   }).catch(err => console.warn("[SHARED] 최신 DB 읽기 실패:", err.message))
     .finally(() => { refreshing = false; });
 }
 // 다른 PC가 DB를 저장했으면 바로 다시 읽음 (잠금 안에서 최신 상태가 꼭 필요할 때만)
 export function refreshIfChanged() {
   if (!sharedMode || !db) return false;
-  const now = fileStamp(dbFile);
-  if (!now || now === diskStamp) return false;
+  if (!fs.existsSync(dbFile) || !diskChanged()) return false;
   try { loadFromDisk(); return true; }
   catch (err) { console.warn("[SHARED] 최신 DB 읽기 실패:", err.message); return false; }
 }
 function syncToDisk(waitMs) {
   withLock(() => {
-    if (fs.existsSync(dbFile) && fileStamp(dbFile) !== diskStamp) loadFromDisk();
-    writeFileAtomic(dbFile, Buffer.from(db.export()));
-    diskStamp = fileStamp(dbFile);
+    if (fs.existsSync(dbFile) && diskChanged()) loadFromDisk();
+    writeDbFile();
     pendingOps = [];
   }, { waitMs }); // 기다리는 동안 화면이 멈추므로 짧게만 기다리고, 못 하면 잠시 후 다시 저장
 }
@@ -137,9 +148,10 @@ export async function initDb() {
   // 공용 모드: 잠금 안에서 최신 파일을 읽고, 새 칸 추가처럼 구조가 바뀌었을 때만 저장
   withLock(() => {
     const isNew = !fs.existsSync(dbFile);
+    const rev = readRev();
     db = open();
-    if (migrate(db) || isNew) writeFileAtomic(dbFile, Buffer.from(db.export()));
-    diskStamp = fileStamp(dbFile);
+    if (migrate(db) || isNew || !rev) writeDbFile();
+    else { diskRev = rev; diskStamp = fileStamp(dbFile); }
   });
   // 몇 초마다 다른 PC의 변경 확인 + 못 한 저장 다시 시도
   setInterval(() => { if (pendingOps.length) saveDb(); else refreshInBackground(); }, 3000).unref();
