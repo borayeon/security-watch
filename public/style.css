@@ -1320,3 +1320,7 @@ dialog.palette::backdrop { background: rgba(15, 23, 42, .45); backdrop-filter: b
 .chip.chip-vuln b { font-weight: 700; }
 .chip.chip-safe { background: #f2f4f7; color: #6b7280; border-color: #e5e7eb; }
 .chip.chip-safe b { font-weight: 500; }
+
+/* 버전 대장: 조치할 공지 수를 누르면 관련 공지로 */
+button.linkish { border: 0; font: inherit; cursor: pointer; }
+button.linkish:hover { text-decoration: underline; filter: none; }

@@ -382,7 +382,7 @@ function ledgerRows() {
     if (t.issue) { const a = actionOf(t); state = a.label; kind = a.kind; }
     else if (!t.currentVersion) { state = "버전 입력 필요"; kind = "nover"; }
     else { state = "이상 없음"; kind = "ok"; }
-    rows.push({ s, t, log, lastAt, vuln: imp.vulnerable, open: (t.posts || []).length, state, kind,
+    rows.push({ s, t, log, lastAt, vuln: imp.vulnerable, unk: imp.unknown, open: (t.posts || []).length, state, kind,
       target: t.needsUpdate ? t.effectiveTarget : "" });
   }
   return rows;
@@ -419,7 +419,7 @@ function renderLedger() {
   const stCls = { update: "st-update", nover: "st-nover", patched: "st-patched", check: "st-check", ok: "st-ok" };
   el.innerHTML = `<table class="ledger"><thead><tr>
     ${th("system", "시스템")}${th("tech", "기술")}${th("cur", "현재 버전")}${th("target", "업데이트할 버전", "미처리 KISA 공지로 자동 계산한 버전 (직접 지정한 값이 있으면 그 값)")}
-    ${th("state", "상태")}${th("vuln", "취약 공지", "현재 버전이 영향 범위에 들어가는 미처리 공지 수")}${th("last", "마지막 변경")}<th>이력</th>
+    ${th("state", "상태")}${th("vuln", "조치할 공지", "지금 버전이 영향을 받아 업데이트 등 조치가 필요한 공지 수. 누르면 그 공지를 봅니다. 회색 '확인 필요'는 영향이 있는지 아직 판단하지 못한 공지입니다.")}${th("last", "마지막 변경")}<th>이력</th>
   </tr></thead><tbody>${rows.map((r, i) => {
     const key = `${r.s.id}|${r.t.id}`;
     // 시스템 순으로 볼 때는 같은 시스템 이름을 첫 줄에만 (묶음으로 보이게)
@@ -435,7 +435,7 @@ function renderLedger() {
       <td class="mono">${r.t.currentVersion ? esc(r.t.currentVersion) : `<span class="muted">미입력</span>`}</td>
       <td class="mono">${r.target ? `<b class="tgt">${esc(r.target)}</b>` : `<span class="muted">-</span>`}</td>
       <td><span class="state ${stCls[r.kind] || ""}">${esc(r.state)}</span></td>
-      <td class="num">${r.vuln ? `<span class="imp-sum imp-bad">${r.vuln}</span>` : `<span class="muted">0</span>`}${r.open > r.vuln ? `<span class="muted small-note"> / ${r.open}</span>` : ""}</td>
+      <td class="num">${r.vuln ? `<button class="linkish imp-sum imp-bad" data-lposts="${esc(r.t.name)}" data-tip="이 기술의 관련 공지 보기">${r.vuln}건</button>` : `<span class="muted">없음</span>`}${r.unk ? `<span class="muted small-note"> · 확인 필요 ${r.unk}</span>` : ""}</td>
       <td>${r.lastAt ? esc(fmtDate(r.lastAt)) : `<span class="muted">-</span>`}</td>
       <td>${r.log.length || isOpen ? `<button class="ghost small" data-lhist="${esc(key)}">${r.log.length}건 ${isOpen ? "▴" : "▾"}</button>` : `<span class="muted">-</span>`}</td>
     </tr>${hist}`;
@@ -443,10 +443,10 @@ function renderLedger() {
 }
 function ledgerCsv() {
   const q = csvCell; // 수식 인젝션 방지 포함
-  const lines = [["시스템", "기술", "현재 버전", "업데이트할 버전", "상태", "취약 공지", "미처리 공지", "마지막 변경", "변경 이력"].map(q).join(",")];
+  const lines = [["시스템", "기술", "현재 버전", "업데이트할 버전", "상태", "조치할 공지", "확인 필요 공지", "마지막 변경", "변경 이력"].map(q).join(",")];
   for (const r of ledgerFiltered()) {
     const hist = r.log.map(e => `${toDateVal(e.at)} ${e.from || "(없음)"}→${e.to || "(없음)"} (${VLOG_SRC[e.source] || e.source})`).join(" | ");
-    lines.push([r.s.name, r.t.name, r.t.currentVersion, r.target, r.state, r.vuln, r.open, toDateVal(r.lastAt), hist].map(q).join(","));
+    lines.push([r.s.name, r.t.name, r.t.currentVersion, r.target, r.state, r.vuln, r.unk, toDateVal(r.lastAt), hist].map(q).join(","));
   }
   downloadFile(`version-ledger-${todayStr()}.csv`, "\ufeff" + lines.join("\r\n"), "text/csv;charset=utf-8");
 }
@@ -456,6 +456,8 @@ $("ledgerCsv").addEventListener("click", ledgerCsv);
 $("ledger").addEventListener("click", (e) => {
   const s = e.target.closest("[data-lsort]");
   if (s) { const k = s.dataset.lsort; ledgerSort = { key: k, dir: ledgerSort.key === k ? -ledgerSort.dir : (["vuln", "open", "last"].includes(k) ? -1 : 1) }; renderLedger(); return; }
+  const lp = e.target.closest("[data-lposts]");
+  if (lp) { $("relevance").value = "matched"; $("status").value = "all"; $("search").value = lp.dataset.lposts; showTab("posts"); loadPosts(); return; }
   const h = e.target.closest("[data-lhist]");
   if (h) { const k = h.dataset.lhist; ledgerOpen.has(k) ? ledgerOpen.delete(k) : ledgerOpen.add(k); renderLedger(); }
 });
@@ -798,7 +800,7 @@ function todayTasks() {
       const pri = d?.over ? 0 : d?.soon ? 1 : 2;
       if (a.kind === "update") {
         tasks.push({ pri, sev, due: t.dueAt, s, t, kind: "update",
-          what: `<span class="vflow">${esc(t.currentVersion || "?")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span> 업데이트${c.vulnerable ? ` · 취약 공지 ${c.vulnerable}건` : ""}`,
+          what: `<span class="vflow">${esc(t.currentVersion || "?")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span> 업데이트${c.vulnerable ? ` · 조치할 공지 ${c.vulnerable}건` : ""}`,
           btn: `<button class="done small" data-done="${esc(key)}" data-tip="업데이트를 마쳤으면 누르세요. 해결된 공지가 함께 정리됩니다.">업데이트 완료</button>` });
       } else if (a.kind === "nover") {
         tasks.push({ pri: 3, sev, due: "", s, t, kind: "nover", what: esc(a.label),
