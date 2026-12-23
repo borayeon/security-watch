@@ -677,3 +677,32 @@ test("OS 기술: 괄호 안 플랫폼 표기만 같은 다른 회사 제품 행�
   assert.equal(impactVerdict(ws25, nvidia).verdict, "unknown");
   assert.equal(autoTargetVersion({ name: "Windows Server 2016 Standard", aliases: [], currentVersion: "14393.7515" }, [nvidia, ms]).ver, "14393.9784");
 });
+
+test("엑셀 현황 파일: 올바른 ZIP, 시트 이름, 수식으로 실행되지 않는 글자", async () => {
+  const { buildStatusWorkbook } = await import("../src/exportBook.js");
+  const zlib = await import("node:zlib");
+  const systems = [{ id: "s1", name: "시스템A", techs: [{ id: "t1", name: "Nginx", currentVersion: "1.2.3", aliases: ["nginx"], needsUpdate: true, effectiveTarget: "1.2.4", issue: true,
+    posts: [{ id: "p1", title: "=HYPERLINK(\"x\") 공지", severity: "높음", severityScore: 8.1, status: "미확인", due: "2026-01-01", published_at: "2025-12-01", cves: ["CVE-2025-1"], link: "https://example.com/a", impact: { verdict: "vulnerable" } }],
+    versionLog: [{ at: "2025-12-02T00:00:00Z", from: "1.2.2", to: "1.2.3", source: "manual" }], handled: [] }] }];
+  const posts = [{ id: "p1", title: "공지 & <태그>", relevance: "matched", status: "미확인", matched_technologies: [{ name: "Nginx" }], cves: [], published_at: "2025-12-01" }];
+  const buf = buildStatusWorkbook({ systems, posts });
+  assert.equal(buf.readUInt32LE(0), 0x04034b50);
+  // 중앙 디렉터리에서 파일 꺼내 압축 풀기
+  const files = {};
+  let off = buf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  while (off >= 0 && buf.readUInt32LE(off) === 0x02014b50) {
+    const csize = buf.readUInt32LE(off + 20), nlen = buf.readUInt16LE(off + 28), loc = buf.readUInt32LE(off + 42);
+    const name = buf.slice(off + 46, off + 46 + nlen).toString();
+    const lnlen = buf.readUInt16LE(loc + 26);
+    files[name] = zlib.inflateRawSync(buf.slice(loc + 30 + lnlen, loc + 30 + lnlen + csize)).toString();
+    off += 46 + nlen;
+  }
+  assert.match(files["xl/workbook.xml"], /name="안내"/);
+  assert.match(files["xl/workbook.xml"], /name="이슈 현황"/);
+  assert.match(files["xl/workbook.xml"], /name="공지 처리 기록"/);
+  const issue = files["xl/worksheets/sheet2.xml"];
+  assert.match(issue, /t="inlineStr"><is><t xml:space="preserve">=HYPERLINK\(&quot;x&quot;\) 공지/);
+  assert.doesNotMatch(issue, /<f>/);
+  assert.match(files["xl/worksheets/sheet3.xml"], /공지 &amp; &lt;태그&gt;/);
+  assert.match(files["xl/worksheets/_rels/sheet2.xml.rels"], /https:\/\/example.com\/a/);
+});

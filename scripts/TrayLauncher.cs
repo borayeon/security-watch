@@ -577,6 +577,22 @@ namespace SecurityWatchLauncher
                 _serverProc = null;
             }
             if (proc == null) return;
+            // 끄기 전에 서버가 모아 둔 변경을 저장하게 함 (실패해도 그냥 끔)
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(_url + "/api/flush");
+                    req.Method = "POST";
+                    req.ContentType = "application/json";
+                    req.ContentLength = 2;
+                    req.Timeout = 6000;
+                    req.ReadWriteTimeout = 6000;
+                    using (var rs = req.GetRequestStream()) rs.Write(new byte[] { 123, 125 }, 0, 2);
+                    using (req.GetResponse()) { }
+                }
+            }
+            catch { }
             try
             {
                 if (!proc.HasExited)

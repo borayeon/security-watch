@@ -13,6 +13,7 @@ import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
 import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
+import { buildStatusWorkbook } from "./exportBook.js";
 import { sendDueDigest, sendTestMail } from "./notifier.js";
 import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agents.js";
 import { EDITION, EDITION_NAME, features } from "./edition.js";
@@ -169,13 +170,22 @@ function dueItems(soonDays = 2) {
   return out.sort((a, b) => a.dueAt.localeCompare(b.dueAt));
 }
 
+// 화면·트레이·통계가 1분마다 부르므로, 데이터(공지·시스템·에이전트)가 그대로면 지난 결과를 그대로 씀 (읽기 전용으로만 사용)
+let overviewCache = { key: "", value: null };
 function overview() {
-  const allPosts = listPosts({ limit: 0 });
+  const systemsList = getSystems();
   const agents = getAgents();
+  overviewRev = lastSystemsRev();
+  const key = [getDataRev(), overviewRev, localSystemId(), JSON.stringify(agents)].join("|");
+  if (overviewCache.key === key && overviewCache.value) return overviewCache.value;
+  const value = buildOverview(systemsList, agents);
+  overviewCache = { key, value };
+  return value;
+}
+function buildOverview(systemsList, agents) {
+  const allPosts = listPosts({ limit: 0 });
   const matched = allPosts.filter(p => p.relevance === "matched");
   const byId = new Map(matched.map(p => [p.id, p]));
-  const systemsList = getSystems();
-  overviewRev = lastSystemsRev();
   return systemsList.map(s => {
     const techs = (s.techs || []).map(t => {
       const open = openPostsFor(t, matched);
@@ -473,6 +483,12 @@ app.get("/api/alerts/tray", (_req, res) => {
     .concat(due.map(x => `${clean(x.id)}\t${clean(x.sev)}\t${clean(x.techs)}\t${clean(x.title)}`));
   res.type("text/plain; charset=utf-8").send(lines.join("\n"));
 });
+// 트레이가 끄기 직전에 불러, 모아 둔 변경을 바로 저장 (공용 폴더 모드는 1.5초씩 모았다가 저장하므로)
+app.post("/api/flush", (_req, res) => {
+  let ok = false;
+  try { ok = flushDb(); } catch {}
+  res.json({ ok });
+});
 app.post("/api/refresh", (_req, res) => {
   try {
     if (!sharedMode) syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
@@ -630,6 +646,15 @@ app.get("/api/backup", (_req, res) => {
   const day = new Date().toLocaleDateString("sv-SE");
   res.setHeader("Content-Disposition", `attachment; filename="security-watch-backup-${day}.json"`);
   res.type("application/json").send(JSON.stringify(b, null, 2));
+});
+// 사람이 읽기 쉬운 엑셀 현황 (누를 때만 만들고 저장해 두지 않음)
+app.get("/api/export/xlsx", (_req, res) => {
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  const buf = buildStatusWorkbook({ systems: overview(), posts: listPosts({ limit: 0 }), by: actor(), shared: sharedMode });
+  const name = `Security-Watch-현황-${stamp}.xlsx`;
+  res.setHeader("Content-Disposition", `attachment; filename="Security-Watch-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`);
+  res.type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").send(buf);
 });
 app.get("/api/backup/info", (_req, res) => res.json({ dir: backupDir(), files: listBackupFiles().slice(0, 20), current: backupSummary(buildBackup()), lastAuto: getMeta("last_auto_backup_day") || "" }));
 app.post("/api/backup/restore", (req, res) => {

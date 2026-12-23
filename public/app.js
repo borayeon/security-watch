@@ -116,6 +116,7 @@ function palSource() {
     { kind: "기능", label: "패치노트", run: () => $("openChangelog").click() },
     { kind: "기능", label: "보안 주의사항", run: () => openSecurity() },
     { kind: "기능", label: "시스템 추가", run: () => { showTab("systems"); $("addSys").click(); } },
+    { kind: "기능", label: "엑셀 현황 파일 저장 (전체)", run: () => $("expXlsx").click() },
     { kind: "기능", label: "버전 대장 CSV 내보내기", run: () => $("ledgerCsv").click() },
     { kind: "기능", label: "백업 파일 받기", hint: "시스템·처리 기록·공지 상태", run: () => $("backupExport").click() },
     { kind: "기능", label: "백업 파일 가져오기", run: () => $("backupImport").click() }
@@ -2123,6 +2124,15 @@ $("expMd").addEventListener("click", () => {
   }
   downloadFile(`security-report-${isoDay()}.md`, lines.join("\n"), "text/markdown;charset=utf-8");
   note("Markdown 보고서를 다운로드했습니다.");
+});
+
+// 사람이 읽기 쉬운 엑셀 현황 파일 (서버가 누를 때만 만들어 내려보냄)
+$("expXlsx").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = "/api/export/xlsx";
+  a.download = "";
+  document.body.appendChild(a); a.click(); a.remove();
+  note("엑셀 현황 파일을 내려받는 중입니다. 다운로드 폴더를 확인하세요.");
 });
 
 $("expCsv").addEventListener("click", () => {
