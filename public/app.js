@@ -2704,6 +2704,9 @@ async function health() {
     const h = await api("/api/health");
     applyEdition(h);
     if (h.version) $("appVersion").textContent = "v" + h.version;
+    // 프로그램을 새 버전으로 바꿔 다시 켜면, 열려 있던 대시보드 창도 새 화면으로 다시 불러옴
+    if (h.version && window.__swVersion && window.__swVersion !== h.version) { location.reload(); return; }
+    if (h.version) window.__swVersion = h.version;
     $("health").textContent = h.collecting ? "수집 중" : (h.enriching ? "● CVSS 조회 중" : "● 수집 서비스 정상");
     $("health").classList.add("ok");
     renderLastCollect(h);

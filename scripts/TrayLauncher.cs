@@ -344,7 +344,7 @@ namespace SecurityWatchLauncher
 
         private static string Sha256Hex(Stream stream)
         {
-            using (var sha = SHA256.Create())
+            using (var sha = new SHA256CryptoServiceProvider()) // 운영체제 내장 구현 (관리 코드 구현보다 몇 배 빠름)
             {
                 byte[] hash = sha.ComputeHash(stream);
                 var sb = new StringBuilder(64);
@@ -353,38 +353,12 @@ namespace SecurityWatchLauncher
             }
         }
 
-        private static string ExpectedServerHash(byte[] gzBytes)
-        {
-            using (var inMs = new MemoryStream(gzBytes))
-            using (var gz = new GZipStream(inMs, CompressionMode.Decompress))
-            {
-                return Sha256Hex(gz);
-            }
-        }
-
         private static string EnsureServerBinary()
         {
-            var asm = Assembly.GetExecutingAssembly();
-            byte[] gzBytes;
-            using (var stream = asm.GetManifestResourceStream(ResourceName))
-            {
-                if (stream == null) throw new InvalidOperationException("내장 서버 리소스를 찾을 수 없습니다: " + ResourceName);
-                using (var ms = new MemoryStream())
-                {
-                    stream.CopyTo(ms);
-                    gzBytes = ms.ToArray();
-                }
-            }
-
-            string hashHex;
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(gzBytes);
-                var sb = new StringBuilder(16);
-                for (int i = 0; i < 6; i++) sb.Append(hash[i].ToString("x2"));
-                hashHex = sb.ToString();
-            }
-            string expectedHash = ExpectedServerHash(gzBytes);
+            // 해시는 빌드할 때 박아 둠: 이미 풀어 둔 서버가 맞으면 내장 리소스(35MB)를 아예 읽지 않음
+            // (공용 폴더에서 실행할 때 네트워크로 exe 전체를 읽고 압축을 풀어 해시를 내던 몇 초를 줄임)
+            string hashHex = AppInfo.ServerDir;
+            string expectedHash = AppInfo.ServerSha256;
 
             string binRoot = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -422,11 +396,14 @@ namespace SecurityWatchLauncher
                 string tempExe = targetExe + ".tmp." + Process.GetCurrentProcess().Id;
                 try
                 {
-                    using (var inMs = new MemoryStream(gzBytes))
-                    using (var gz = new GZipStream(inMs, CompressionMode.Decompress))
-                    using (var outFs = File.Create(tempExe))
+                    using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourceName))
                     {
-                        gz.CopyTo(outFs);
+                        if (stream == null) throw new InvalidOperationException("내장 서버 리소스를 찾을 수 없습니다: " + ResourceName);
+                        using (var gz = new GZipStream(stream, CompressionMode.Decompress))
+                        using (var outFs = File.Create(tempExe))
+                        {
+                            gz.CopyTo(outFs, 1 << 20);
+                        }
                     }
                     if (!File.Exists(targetExe)) File.Move(tempExe, targetExe);
                 }

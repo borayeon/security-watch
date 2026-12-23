@@ -2,6 +2,7 @@ import { build } from "esbuild";
 import { inject } from "postject";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
@@ -115,10 +116,14 @@ const builtExe = path.join(eDir, file);
 const outExe = path.join(distDir, file);
 // 트레이에도 같은 버전 (exe 속성의 파일 버전에도 표시)
 const versionCs = path.join(eDir, "AppVersion.cs");
+// 서버 exe의 해시를 미리 박아 두어, 실행할 때마다 35MB 내장 리소스를 (공용 폴더면 네트워크로) 읽고 풀어서 해시를 계산하지 않게 함
+const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+const serverSha = sha(fs.readFileSync(serverExe));
+const serverDir = sha(fs.readFileSync(serverGz)).slice(0, 12);
 fs.writeFileSync(versionCs, `[assembly: System.Reflection.AssemblyVersion("${appVersion}.0")]
 [assembly: System.Reflection.AssemblyFileVersion("${appVersion}.0")]
 [assembly: System.Reflection.AssemblyProduct("Security Watch")]
-namespace SecurityWatchLauncher { internal static class AppInfo { public const string Version = "${appVersion}"; } }
+namespace SecurityWatchLauncher { internal static class AppInfo { public const string Version = "${appVersion}"; public const string ServerSha256 = "${serverSha}"; public const string ServerDir = "${serverDir}"; } }
 `);
 execFileSync(csc, [
   "/nologo",
