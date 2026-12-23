@@ -18,3 +18,5 @@ data/
 !config/systems.example.csv
 # 자동 저장되는 엑셀 현황 파일 (사내 정보)
 *.xlsx
+# 지운 기술의 버전 기록 (사내 정보)
+config/version-history-deleted.json
