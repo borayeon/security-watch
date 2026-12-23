@@ -16,7 +16,7 @@ const sender = () => mailConfig().from;
 export async function sendTestMail() {
   if (!mailConfigured()) throw new Error("SMTP 서버, 보내는 사람, 받는 사람을 먼저 입력해 주세요.");
   await transport().sendMail({ from: sender(), to: recipients(), subject: "[Security Watch] 테스트 메일",
-    text: "Security Watch 메일 설정이 정상입니다. 관련 KISA 공지와 조치 기한 알림이 이 주소로 발송됩니다." });
+    text: "Security Watch 메일 설정이 정상입니다. 관련 KISA 공지 알림이 이 주소로 발송됩니다." });
   return true;
 }
 
@@ -58,27 +58,5 @@ export async function sendAlert(post) {
     ].join("\n")
   });
   console.log(`[MAIL] 발송 완료: ${post.title}`);
-  return true;
-}
-
-// 매일 아침 조치 기한 요약 메일 (기한 지남 + 곧 다가옴)
-export async function sendDueDigest(items, day) {
-  if (!configured() || !items.length) return false;
-  const transporter = transport();
-  const over = items.filter(i => i.overdue), soon = items.filter(i => !i.overdue);
-  const line = (i) => `- [${severityLabel(i.severity) || "미분류"}] ${i.system} / ${i.tech}: ${i.action} (기한 ${i.dueAt}, 공지 ${i.posts}건)`;
-  await transporter.sendMail({
-    from: sender(),
-    to: recipients(),
-    subject: `[Security Watch] 조치 기한 알림 ${day}: 지연 ${over.length}건 · 임박 ${soon.length}건`,
-    text: [
-      `${day} 기준 조치 기한 현황입니다.`, "",
-      over.length ? `■ 기한 지남 (${over.length}건)\n${over.map(line).join("\n")}` : "■ 기한 지난 항목 없음",
-      "",
-      soon.length ? `■ 2일 안에 기한 (${soon.length}건)\n${soon.map(line).join("\n")}` : "■ 곧 기한이 되는 항목 없음",
-      "", "자세한 내용은 Security Watch 이슈 현황의 '오늘 할 일'에서 확인하세요."
-    ].join("\n")
-  });
-  console.log(`[MAIL] 조치 기한 요약 발송: 지연 ${over.length}건, 임박 ${soon.length}건`);
   return true;
 }

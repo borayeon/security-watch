@@ -1,6 +1,6 @@
 {
   "name": "security-watch",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "private": true,
   "description": "KISA RSS 기반 사내 보안공지 모니터링",
   "type": "module",

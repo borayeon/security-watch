@@ -21,19 +21,20 @@ export function buildStatusWorkbook({ systems, posts = [], deleted = [] }) {
   const footer = () => [[], [muted(`기준 ${localDateTime(now.toISOString())} · 자세한 공지와 처리는 Security Watch 대시보드에서`)]];
 
   /* 1. 조치할 것: 업데이트가 필요하거나 처리 안 한 관련 공지가 있는 기술만 */
-  const todo = [["시스템", "기술", "현재 버전", "업데이트할 버전", "기한", "관련 공지"]];
+  const todo = [["시스템", "기술", "현재 버전", "업데이트할 버전", "심각도", "관련 공지"]];
+  const SEV = { critical: ["긴급", 4], high: ["높음", 3], medium: ["중간", 2], low: ["낮음", 1] };
   const issues = techs.filter(({ t }) => t.issue)
-    .sort((a, b) => (b.t.needsUpdate - a.t.needsUpdate) || String(a.t.dueAt || "9").localeCompare(String(b.t.dueAt || "9")));
+    .sort((a, b) => (b.t.needsUpdate - a.t.needsUpdate) || ((SEV[b.t.maxSeverity] || [0, 0])[1] - (SEV[a.t.maxSeverity] || [0, 0])[1]) || ((b.t.maxSeverityScore ?? -1) - (a.t.maxSeverityScore ?? -1)));
   for (const { s, t } of issues) {
     const posts = t.posts || [];
     const first = posts[0];
-    const overdue = t.dueAt && t.dueAt < today;
+    const sev = SEV[t.maxSeverity];
     const title = first ? first.title + (posts.length > 1 ? ` 외 ${posts.length - 1}건` : "") : "";
     todo.push([
       { v: s.name, s: ST.bold }, { v: t.name, s: ST.bold },
       t.currentVersion || muted("미입력"),
       t.needsUpdate && t.effectiveTarget ? { v: t.effectiveTarget, s: ST.bad } : muted("공지 확인만"),
-      t.dueAt ? { v: t.dueAt + (overdue ? " (지남)" : ""), s: overdue ? ST.bad : ST.wrap } : "",
+      sev ? { v: sev[0] + (t.maxSeverityScore != null ? ` (${t.maxSeverityScore})` : ""), s: sev[1] >= 3 ? ST.bad : ST.wrap } : muted("미분류"),
       first?.link ? { v: title, link: first.link } : (title || muted("직접 지정한 목표 버전"))
     ]);
   }
@@ -68,7 +69,7 @@ export function buildStatusWorkbook({ systems, posts = [], deleted = [] }) {
     return { name, header: true, cols, rows: all, filterRows: rows.length, merges: [`A${all.length}:${last}${all.length}`], ...extra };
   };
   return buildXlsx([
-    sheet("조치할 것", [22, 24, 16, 20, 20, 60], todo, { tabSelected: true }),
+    sheet("조치할 것", [22, 24, 16, 20, 14, 60], todo, { tabSelected: true }),
     sheet("버전 대장", [22, 24, 18, 30, 15], ledger),
     sheet("업데이트 기록", [17, 22, 24, 16, 16, 13, 50, 14], histRows)
   ]);

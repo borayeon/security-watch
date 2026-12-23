@@ -15,7 +15,8 @@ const LOCKED_RETRY_MS = 120000;
 export const statusFilePath = () => {
   const v = String(process.env.STATUS_XLSX ?? "").trim();
   if (/^(off|0|false|no)$/i.test(v)) return "";
-  return v ? path.resolve(appHome, v) : path.join(appHome, "Security-Watch-현황.xlsx");
+  // on/true 등은 기본 파일 이름 (예전엔 "on"이라는 이름의 파일이 생겼음)
+  return v && !/^(on|1|true|yes)$/i.test(v) ? path.resolve(appHome, v) : path.join(appHome, "Security-Watch-현황.xlsx");
 };
 
 const state = { file: "", lastWritten: "", lastError: "", lockedSince: "" };

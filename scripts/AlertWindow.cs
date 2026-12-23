@@ -85,7 +85,7 @@ namespace SecurityWatchLauncher
 
         private static int Rank(string[] a)
         {
-            int k = a[0].StartsWith("due:") ? 0 : 10;
+            int k = 0;
             switch (Col(a, 1)) { case "긴급": return k; case "높음": return k + 1; case "중간": return k + 2; case "낮음": return k + 3; default: return k + 4; }
         }
         private static string Col(string[] a, int i) { return a.Length > i ? (a[i] ?? "").Trim() : ""; }
@@ -144,7 +144,7 @@ namespace SecurityWatchLauncher
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.White);
             int w = ClientSize.Width;
-            bool urgent = _items.Exists(a => Col(a, 1) == "긴급" || Col(a, 1) == "높음" || a[0].StartsWith("due:"));
+            bool urgent = _items.Exists(a => Col(a, 1) == "긴급" || Col(a, 1) == "높음");
             Color accent = urgent ? Color.FromArgb(220, 38, 38) : Blue;
 
             // 머리: 아이콘 원 + 제목 + 안내
@@ -153,10 +153,9 @@ namespace SecurityWatchLauncher
             using (var b = new SolidBrush(urgent ? Color.FromArgb(254, 226, 226) : BlueSoft)) g.FillEllipse(b, ic);
             TextRenderer.DrawText(g, "!", _fTitle, ic, accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             int tx = ic.Right + S(14);
-            int dueN = _items.FindAll(a => a[0].StartsWith("due:")).Count, newN = _items.Count - dueN;
-            string title = dueN > 0 && newN > 0 ? "확인할 알림 " + _items.Count + "건" : dueN > 0 ? "조치 기한이 지났습니다" : _items.Count == 1 ? "새 보안공지가 있습니다" : "새 보안공지 " + _items.Count + "건";
+            string title = _items.Count == 1 ? "새 보안공지가 있습니다" : "새 보안공지 " + _items.Count + "건";
             Text2(g, title, _fTitle, Ink, new Rectangle(tx, S(18), _closeRect.Left - tx - S(8), S(26)));
-            string sub = dueN > 0 && newN > 0 ? "신규 공지 " + newN + "건 · 기한 지남 " + dueN + "건" : "'확인'을 누를 때까지 이 창이 남습니다";
+            string sub = "'확인'을 누를 때까지 이 창이 남습니다";
             Text2(g, sub, _fSub, Muted, new Rectangle(tx, S(44), _closeRect.Left - tx - S(8), S(20)));
             // 닫기 ×
             if (_hover == -10) using (var hb = new SolidBrush(Soft)) using (var p = Round(_closeRect, S(8))) g.FillPath(hb, p);
@@ -178,12 +177,11 @@ namespace SecurityWatchLauncher
                 _cardRects.Add(r);
                 y += S(CardH + Gap);
                 if (r.Bottom < _listRect.Top || r.Top > _listRect.Bottom) continue;
-                bool isDue = a[0].StartsWith("due:");
                 string sev = Col(a, 1);
                 Color fg, bg; SevColors(sev, out fg, out bg);
                 using (var cb = new SolidBrush(_hover == i ? Color.FromArgb(241, 245, 249) : Card)) using (var p = Round(r, S(12))) g.FillPath(cb, p);
                 // 왼쪽 심각도 막대
-                using (var sb = new SolidBrush(isDue ? Color.FromArgb(220, 38, 38) : (sev == "" ? Color.FromArgb(148, 163, 184) : (sev == "긴급" ? bg : fg))))
+                using (var sb = new SolidBrush((sev == "" ? Color.FromArgb(148, 163, 184) : (sev == "긴급" ? bg : fg))))
                 using (var p = Round(new Rectangle(r.X, r.Y + S(14), S(4), r.Height - S(28)), S(2))) g.FillPath(sb, p);
                 int x = r.X + S(18), iy = r.Y + S(14);
                 // 1줄: 심각도 알약 + 종류
@@ -192,8 +190,7 @@ namespace SecurityWatchLauncher
                 var pr = new Rectangle(x, iy, ps.Width + S(14), S(20));
                 using (var pb = new SolidBrush(bg)) using (var p = Round(pr, S(10))) g.FillPath(pb, p);
                 TextRenderer.DrawText(g, pill, _fPill, pr, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                string kind = isDue ? "조치 기한 지남" : "신규 보안공지";
-                Text2(g, kind, _fSmall, isDue ? Color.FromArgb(185, 28, 28) : Muted, new Rectangle(pr.Right + S(8), iy, S(160), S(20)));
+                Text2(g, "신규 보안공지", _fSmall, Muted, new Rectangle(pr.Right + S(8), iy, S(160), S(20)));
                 // 2줄: 기술 · 시스템
                 string tech = Col(a, 2), sys = Col(a, 4);
                 var tr = new Rectangle(x, iy + S(24), r.Right - x - S(14), S(22));
@@ -201,10 +198,9 @@ namespace SecurityWatchLauncher
                 tw = Math.Min(tw, tr.Width * 2 / 3);
                 Text2(g, tech, _fBold, Ink, new Rectangle(tr.X, tr.Y, tw, tr.Height));
                 if (sys.Length > 0) Text2(g, "· " + sys, _fBody, Muted, new Rectangle(tr.X + tw + S(6), tr.Y, tr.Width - tw - S(6), tr.Height));
-                // 3줄: 공지 제목 (기한 지남은 기한), 4줄: 해야 할 일
+                // 3줄: 공지 제목, 4줄: 해야 할 일
                 string todo = Col(a, 5);
-                string dueDay = isDue ? a[0].Substring(a[0].LastIndexOf(':') + 1) : "";
-                string line3 = isDue ? "조치 기한 " + dueDay + " 지남" : Col(a, 3);
+                string line3 = Col(a, 3);
                 Text2(g, line3, _fBody, Color.FromArgb(51, 65, 85), new Rectangle(x, iy + S(48), r.Right - x - S(14), S(20)));
                 if (todo.Length > 0) Text2(g, "→ " + todo, _fSmall, Blue, new Rectangle(x, iy + S(68), r.Right - x - S(14), S(18)));
             }

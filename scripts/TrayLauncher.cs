@@ -898,7 +898,7 @@ namespace SecurityWatchLauncher
                 foreach (var line in File.ReadAllLines(_pendingFilePath, Encoding.UTF8))
                 {
                     var cols = line.Split('\t');
-                    if (cols.Length >= 4 && cols[0].Trim().Length > 0) _pendingAlerts.Add(cols);
+                    if (cols.Length >= 4 && cols[0].Trim().Length > 0 && !cols[0].StartsWith("due:")) _pendingAlerts.Add(cols); // 조치 기한 알림은 없앰 (예전 기록 무시)
                 }
             }
             catch { }
@@ -944,7 +944,7 @@ namespace SecurityWatchLauncher
 
         private static string AlertLine(string[] r)
         {
-            string kind = r[0].StartsWith("due:") ? "조치 기한 지남" : "신규 보안공지";
+            string kind = "신규 보안공지";
             string sev = string.IsNullOrEmpty(r[1]) ? "" : "[" + r[1] + "] ";
             string techs = string.IsNullOrEmpty(r[2]) ? "" : r[2] + " — ";
             return sev + kind + " · " + techs + r[3];

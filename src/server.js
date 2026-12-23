@@ -16,7 +16,7 @@ import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./version
 import { summarizeOverview } from "./summary.js";
 import { buildStatusWorkbook } from "./exportBook.js";
 import { startStatusFile, statusFileInfo } from "./statusFile.js";
-import { sendDueDigest, sendTestMail } from "./notifier.js";
+import { sendTestMail } from "./notifier.js";
 import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agents.js";
 import { EDITION, EDITION_NAME, APP_VERSION, features } from "./edition.js";
 import { getSettings, mailPublic, saveMail, isMailSender, sharedSettingsInfo } from "./settings.js";
@@ -137,41 +137,10 @@ function syncPostStatus(postIds, actionDate, restore = {}) {
   }
 }
 
-// 시스템 > 기술 목록 + 기술별 이슈(업데이트 필요, 미처리 관련 공지) + 최근 처리 내역
-// 조치 기한: 공지를 안 날(게시일과 처음 수집한 날 중 늦은 날)부터 심각도별 일수
-// .env DUE_DAYS="긴급,높음,중간,낮음·미분류" (기본 7,14,30,60)
-const DUE = (() => {
-  const d = String(process.env.DUE_DAYS || "").split(",").map(x => Number(x.trim()));
-  const pick = (i, def) => (d[i] > 0 ? d[i] : def);
-  return { critical: pick(0, 7), high: pick(1, 14), medium: pick(2, 30), low: pick(3, 60), "": pick(3, 60) };
-})();
-function dueDateOf(p) {
-  const start = [String(p.published_at || "").slice(0, 10), String(p.first_seen_at || "").slice(0, 10)].filter(Boolean).sort().at(-1);
-  if (!start) return "";
-  const d = new Date(start + "T00:00:00Z");
-  d.setUTCDate(d.getUTCDate() + (DUE[p.severity || ""] ?? DUE[""]));
-  return d.toISOString().slice(0, 10);
-}
-
 function localDay(d = new Date()) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
-// 기한이 지났거나 곧 다가오는 조치 항목 (메일 요약·트레이 알림용)
-function dueItems(soonDays = 2) {
-  const today = localDay();
-  const soon = new Date(); soon.setDate(soon.getDate() + soonDays);
-  const soonDay = localDay(soon);
-  const out = [];
-  for (const s of overview()) for (const t of s.techs || []) {
-    if (!t.dueAt || t.dueAt > soonDay) continue;
-    out.push({ system: s.name, tech: t.name, dueAt: t.dueAt, overdue: t.dueAt < today, severity: t.maxSeverity || "",
-      action: t.needsUpdate ? `${t.currentVersion || "?"} → ${t.effectiveTarget} 업데이트` : "공지 확인 후 조치",
-      posts: (t.posts || []).filter(p => p.due).length });
-  }
-  return out.sort((a, b) => a.dueAt.localeCompare(b.dueAt));
-}
-
 // 화면·트레이·통계가 1분마다 부르므로, 데이터(공지·시스템·에이전트)가 그대로면 지난 결과를 그대로 씀 (읽기 전용으로만 사용)
 let overviewCache = { key: "", value: null };
 function overview() {
@@ -202,7 +171,6 @@ function buildOverview(systemsList, agents) {
           impact: impactVerdict(t, { extracted_versions }),
           first_seen_at: first_seen_at || ""
         }))
-        .map(p => ({ ...p, due: p.impact.verdict === "safe" ? "" : dueDateOf(p) }))
         // 실제로 영향이 있는 공지(취약) → 심각도 등급 → CVSS 점수 → 최신 게시일 순으로 위로
         .sort((a, b) => (b.impact.verdict === "vulnerable") - (a.impact.verdict === "vulnerable")
           || severityRank(b.severity) - severityRank(a.severity)
@@ -218,7 +186,6 @@ function buildOverview(systemsList, agents) {
         id, title: byId.get(id)?.title || "(삭제된 공지)", link: byId.get(id)?.link || "", ...a
       }));
       return {
-        dueAt: related.map(p => p.due).filter(Boolean).sort()[0] || "",
         ...t, ...target, keywords: keywords(t), versionGuide: kisaVersionExamples(t, allPosts), needsUpdate: update, posts: related, maxSeverity, maxSeverityScore, handled,
         issue: update || related.length > 0
       };
@@ -467,14 +434,8 @@ app.get("/api/stats", (_req, res) => res.json(buildStats()));
 app.get("/api/alerts/tray", (_req, res) => {
   const sevMap = { critical: "긴급", high: "높음", medium: "중간", low: "낮음" };
   const byPost = new Map();
-  const due = [];
-  const today = localDay();
   for (const s of overview()) {
     for (const t of s.techs || []) {
-      if (t.dueAt && t.dueAt < today) {
-        const todo = t.needsUpdate ? `${t.currentVersion || "?"} → ${t.effectiveTarget} 업데이트` : "관련 공지 확인";
-        due.push({ id: `due:${s.id}:${t.id}:${t.dueAt}`, sev: sevMap[t.maxSeverity] || "", techs: t.name, title: `${s.name} · 기한 ${t.dueAt} 지남 (${todo})`, systems: s.name, todo });
-      }
       for (const p of t.posts || []) {
         const cur = byPost.get(p.id) || { id: p.id, sev: sevMap[p.severity] || "", title: p.title, techs: new Set(), systems: new Set(), todo: new Set() };
         cur.techs.add(t.name);
@@ -488,7 +449,7 @@ app.get("/api/alerts/tray", (_req, res) => {
   const short = (set) => { const a = [...set]; return a.length > 2 ? `${a.slice(0, 2).join(", ")} 외 ${a.length - 2}` : a.join(", "); };
   // 열: id, 심각도, 기술, 제목, 시스템, 할 일 (예전 트레이는 앞 4열만 씀)
   const lines = [...byPost.values()].map(x => [x.id, x.sev, [...x.techs].join(", "), x.title, short(x.systems), short(x.todo)].map(clean).join("\t"))
-    .concat(due.map(x => [x.id, x.sev, x.techs, x.title, x.systems, x.todo].map(clean).join("\t")));
+;
   res.type("text/plain; charset=utf-8").send(lines.join("\n"));
 });
 // 트레이가 끄기 직전에 불러, 모아 둔 변경을 바로 저장 (공용 폴더 모드는 1.5초씩 모았다가 저장하므로)
@@ -804,12 +765,12 @@ async function start() {
   const stopStatusFile = startStatusFile({
     keyDir: path.join(appHome, "data"),
     build: statusWorkbook,
-    // 파일 모양(v2) · 데이터 · 시스템 목록 · 다른 사이트 보고 · 날짜(기한 지남 표시) 중 하나라도 바뀌면 새로 만듦
+    // 파일 모양 · 데이터 · 시스템 목록 · 다른 사이트 보고 · 날짜(기준 시각 표시) 중 하나라도 바뀌면 새로 만듦
     keyFn: () => {
       const saved = getSavedRev();
       if (!saved) return "";
       const agents = crypto.createHash("sha1").update(JSON.stringify(getAgents())).digest("hex").slice(0, 10);
-      return ["v3", sharedMode ? saved : `${bootTag}.${saved}`, systemsRev(), agents, localDay()].join("|");
+      return ["v4", sharedMode ? saved : `${bootTag}.${saved}`, systemsRev(), agents, localDay()].join("|");
     }
   });
   const server = app.listen(port, host, () => {
@@ -841,18 +802,8 @@ async function start() {
     runCollection().catch(error => console.error("[RSS] 정기 수집 실패:", error.message));
   });
 
-  // 매일 아침 조치 기한 요약 메일 (SMTP 설정 시, 하루 한 번)
-  const digestTask = cron.schedule(process.env.DIGEST_CRON || "0 9 * * *", () => {
-    const day = localDay();
-    if (getMeta("last_digest_day") === day) return;
-    sendDueDigest(dueItems(), day)
-      .then(sent => { if (sent) setMeta("last_digest_day", day); })
-      .catch(err => console.warn("[MAIL] 조치 기한 요약 발송 실패:", err.message));
-  });
-
   const shutdown = () => {
     try { stopStatusFile(); } catch {}
-    try { digestTask.stop(); } catch {}
     try { localTask?.stop(); } catch {}
     try { receiver?.close(); } catch {}
     try { task.stop(); } catch {}

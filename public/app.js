@@ -65,7 +65,7 @@ let edit = [];      // 시스템 탭 편집본
 let dirty = false;
 let lastDataJson = "";
 let uidSeq = 0;
-let issueFilter = "all"; // "all" | "due" | "update" | "check" | "nover" | "patched" | "sev:<등급>"
+let issueFilter = "all"; // "all" | "update" | "check" | "nover" | "patched" | "sev:<등급>"
 let fastPollTimer = null;
 const open = new Set();
 
@@ -765,56 +765,45 @@ function recentActions() {
   return out.sort((a, b) => t0(b.at) - t0(a.at)).slice(0, 8);
 }
 
-/* ───────── 조치 기한 · 오늘 할 일 ───────── */
-function dueInfo(due) {
-  if (!due) return null;
-  const days = Math.round((new Date(due + "T00:00:00") - new Date(todayStr() + "T00:00:00")) / 86400000);
-  return { days, over: days < 0, soon: days >= 0 && days <= 3, label: days < 0 ? `${-days}일 지연` : days === 0 ? "오늘 기한" : `D-${days}` };
-}
-function dueBadge(due) {
-  const d = dueInfo(due); if (!d) return "";
-  const cls = d.over ? "due-over" : d.soon ? "due-soon" : "due-ok";
-  return `<span class="badge due ${cls}" data-tip="조치 기한 ${esc(due)} (공지를 안 날부터 긴급 7일 · 높음 14일 · 중간 30일 · 그 외 60일)">${d.label}</span>`;
-}
+/* ───────── 오늘 할 일 (자동 점검 확인) ───────── */
 let todayAll = false;
 function todayTasks() {
   const tasks = [];
   for (const s of data || []) {
     const ag = s.agent;
     for (const h of ag?.held || []) {
-      tasks.push({ pri: 1, sev: 9, due: "", s, t: { name: h.name }, kind: "held",
+      tasks.push({ pri: 1, sev: 9, s, t: { name: h.name }, kind: "held",
         what: `<span class="vflow">${esc(h.from || "-")} <i>→</i> <b>${esc(h.to)}</b></span> 자동 점검 결과 확인 필요 (${esc(h.reason)})`,
         btn: `<button class="done small" data-held="${esc(s.id)}|${esc(h.techId)}|1">적용</button> <button class="ghost small" data-held="${esc(s.id)}|${esc(h.techId)}|0">무시</button>` });
     }
     if (appInfo.features.receiverRequested && ag?.enabled && ag.lastReportAt && agentAge(ag.lastReportAt) > AGENT_STALE_H) {
-      tasks.push({ pri: 2, sev: 9, due: "", s, t: null, what: `자동 보고 끊김 · 마지막 ${esc(fmtDateTime(ag.lastReportAt))}`, kind: "agent",
+      tasks.push({ pri: 2, sev: 9, s, t: null, what: `자동 보고 끊김 · 마지막 ${esc(fmtDateTime(ag.lastReportAt))}`, kind: "agent",
         btn: `<button class="secondary small" data-open="${esc(s.id)}">설정 확인</button>` });
     }
     for (const t of s.techs || []) {
       if (!t.issue) continue;
       const a = actionOf(t);
       const key = `${s.id}|${t.id}`;
-      const d = dueInfo(t.dueAt);
       const c = impactCounts(t.posts || []);
       const sev = SEV_ORDER.indexOf(t.maxSeverity || "");
-      const pri = d?.over ? 0 : d?.soon ? 1 : 2;
+      const pri = 2;
       if (a.kind === "update") {
-        tasks.push({ pri, sev, due: t.dueAt, s, t, kind: "update",
+        tasks.push({ pri, sev, s, t, kind: "update",
           what: `<span class="vflow">${esc(t.currentVersion || "?")} <i>→</i> <b>${esc(t.effectiveTarget)}</b></span> 업데이트${c.vulnerable ? ` · 조치할 공지 ${c.vulnerable}건` : ""}`,
           btn: `<button class="done small" data-done="${esc(key)}" data-tip="업데이트를 마쳤으면 누르세요. 해결된 공지가 함께 정리됩니다.">업데이트 완료</button>` });
       } else if (a.kind === "nover") {
-        tasks.push({ pri: 3, sev, due: "", s, t, kind: "nover", what: esc(a.label),
+        tasks.push({ pri: 3, sev, s, t, kind: "nover", what: esc(a.label),
           btn: `<button class="secondary small" data-open="${esc(s.id)}">버전 입력</button>` });
       } else if (a.kind === "check" && (c.vulnerable || c.unknown)) {
-        tasks.push({ pri, sev, due: t.dueAt, s, t, kind: "check", what: `공지 ${c.vulnerable + c.unknown}건 확인${c.vulnerable ? ` (취약 ${c.vulnerable})` : ""}`,
+        tasks.push({ pri, sev, s, t, kind: "check", what: `공지 ${c.vulnerable + c.unknown}건 확인${c.vulnerable ? ` (취약 ${c.vulnerable})` : ""}`,
           btn: `<button class="secondary small" data-today-open="${esc(key)}">공지 보기</button>` });
       } else if (a.kind === "patched" || a.kind === "check") {
-        tasks.push({ pri: 4, sev, due: "", s, t, kind: "patched", what: "이미 해결된 버전 · 확인만 하면 됩니다",
+        tasks.push({ pri: 4, sev, s, t, kind: "patched", what: "이미 해결된 버전 · 확인만 하면 됩니다",
           btn: `<button class="ghost bordered small" data-item-ack="${esc(key)}|done">확인 완료</button>` });
       }
     }
   }
-  return tasks.sort((x, y) => x.pri - y.pri || x.sev - y.sev || String(x.due || "9").localeCompare(String(y.due || "9")));
+  return tasks.sort((x, y) => x.pri - y.pri || x.sev - y.sev);
 }
 // 자동 점검·보고에서 온 확인 요청만 따로 (나머지 할 일은 아래 조치 목록 하나로 봄)
 function renderToday() {
@@ -823,13 +812,11 @@ function renderToday() {
   el.hidden = !tasks.length;
   if (!tasks.length) return;
   const n = (f) => tasks.filter(f).length;
-  const over = n(x => x.pri === 0), soon = n(x => x.pri === 1), upd = n(x => x.kind === "update"),
+  const upd = n(x => x.kind === "update"),
     chk = n(x => x.kind === "check"), nover = n(x => x.kind === "nover"), agent = n(x => x.kind === "agent"), held = n(x => x.kind === "held");
   const d = new Date();
   const head = `<div class="today-head"><h3>자동 점검 결과 확인 <span class="muted">${d.getMonth() + 1}월 ${d.getDate()}일</span></h3>
     <div class="today-chips">
-      ${over ? `<span class="tchip t-over">기한 지남 ${over}</span>` : ""}
-      ${soon ? `<span class="tchip t-soon">3일 안에 기한 ${soon}</span>` : ""}
       ${upd ? `<span class="tchip">업데이트 ${upd}</span>` : ""}
       ${chk ? `<span class="tchip">공지 확인 ${chk}</span>` : ""}
       ${nover ? `<span class="tchip">버전 입력 ${nover}</span>` : ""}
@@ -842,7 +829,6 @@ function renderToday() {
   el.innerHTML = head + `<ol class="today-list">${shown.map(x => `<li class="today-row p${x.pri}">
       <span class="today-sev">${x.t?.maxSeverity ? `<span class="badge sev sev-${x.t.maxSeverity}">${SEV[x.t.maxSeverity]}</span>` : ""}</span>
       <span class="today-what"><b>${esc(x.t ? x.t.name : x.s.name)}</b>${x.t ? ` <a class="act-sys" href="#systems" data-open="${esc(x.s.id)}">${esc(x.s.name)}</a>` : ""}<span class="today-do">${x.what}</span></span>
-      ${dueBadge(x.due)}
       <span class="today-btn">${x.btn}</span>
     </li>`).join("")}</ol>
     ${tasks.length > LIMIT ? `<button class="ghost small today-more" data-today-more>${todayAll ? "접기" : `${tasks.length - LIMIT}건 더 보기`}</button>` : ""}`;
@@ -863,7 +849,6 @@ function itemKind(t, a = actionOf(t)) {
 }
 const FILTERS = [
   ["all", "전체", "모든 조치 항목"],
-  ["due", "기한 임박", "조치 기한이 지났거나 3일 안에 끝나는 항목"],
   ["update", "업데이트", "업데이트할 버전이 정해진 항목. 업데이트 후 '업데이트 완료'를 누르세요."],
   ["check", "공지 확인", "취약 여부를 공지 원문으로 확인해야 하는 항목"],
   ["nover", "버전 입력", "현재 버전이 없거나 형식이 맞지 않아 판단할 수 없는 항목"],
@@ -871,7 +856,6 @@ const FILTERS = [
 ];
 function matchFilter(f, x) {
   if (f === "all") return true;
-  if (f === "due") { const d = dueInfo(x.t.dueAt); return !!(d && (d.over || d.soon)); }
   if (f.startsWith("sev:")) return (x.t.maxSeverity || "none") === f.slice(4);
   return x.kind === f;
 }
@@ -880,12 +864,11 @@ function renderHero(sum, allItems) {
   const el = $("hero"); if (!el) return;
   if (!(data || []).length) { el.innerHTML = ""; el.className = "hero"; return; }
   const n = (f) => allItems.filter(x => matchFilter(f, x)).length;
-  const over = allItems.filter(x => dueInfo(x.t.dueAt)?.over).length;
   const crit = n("sev:critical");
-  const level = !allItems.length ? "good" : (over || crit) ? "danger" : "warn";
+  const level = !allItems.length ? "good" : crit ? "danger" : "warn";
   const title = !allItems.length ? "✓ 모든 시스템이 KISA 공지 기준으로 안전합니다"
-    : `조치할 항목 ${allItems.length}건${over ? ` · 기한 지남 ${over}건` : crit ? ` · 긴급 ${crit}건` : ""}`;
-  const first = allItems.find(x => dueInfo(x.t.dueAt)?.over) || allItems[0];
+    : `조치할 항목 ${allItems.length}건${crit ? ` · 긴급 ${crit}건` : ""}`;
+  const first = allItems[0];
   const kindLabel = (k) => FILTERS.find(f => f[0] === k)?.[1] || "";
   const next = first ? `가장 먼저 <b>${esc(first.t.name)}</b> <span class="muted">(${esc(first.s.name)})</span> ${first.kind === "update" ? `${esc(first.t.currentVersion || "?")} → <b>${esc(first.t.effectiveTarget || "")}</b> 업데이트` : esc(kindLabel(first.kind))}` : "";
   const sevs = ["critical", "high", "medium", "low", "none"].map(k => ({ k, c: n("sev:" + k), label: k === "none" ? "미분류" : SEV[k] }));
@@ -895,7 +878,7 @@ function renderHero(sum, allItems) {
   const tabs = allItems.length ? `<div class="ifilters" role="tablist">${FILTERS.map(([k, label, tip]) => {
     const c = n(k);
     if (k !== "all" && !c) return "";
-    return `<button type="button" role="tab" aria-selected="${issueFilter === k}" class="ifilter ${issueFilter === k ? "on" : ""} ${k === "due" ? "is-due" : ""}" data-ifilter="${k}" data-tip="${esc(tip)}">${label}<b>${c}</b></button>`;
+    return `<button type="button" role="tab" aria-selected="${issueFilter === k}" class="ifilter ${issueFilter === k ? "on" : ""}" data-ifilter="${k}" data-tip="${esc(tip)}">${label}<b>${c}</b></button>`;
   }).join("")}</div>` : "";
   el.className = `hero card lv-${level}`;
   el.innerHTML = `<div class="hero-main">
@@ -942,7 +925,6 @@ function renderIssues() {
 
   renderHero(sum, allItems);
   const items = allItems.filter(x => matchFilter(issueFilter, x));
-  if (issueFilter === "due") items.sort((x, y) => String(x.t.dueAt).localeCompare(String(y.t.dueAt)));
 
   const groupCounts = new Map();
   for (const it of items) {
@@ -979,7 +961,7 @@ function renderIssues() {
       <div class="act-row">
         ${actScoreBox(sevTop)}
         <div class="act-body">
-          <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}${dueBadge(t.dueAt)}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}</div>
+          <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}</div>
           <div class="act-desc">${a.text}</div>
           ${impactSummary(t)}
           ${top ? `<button type="button" class="act-post-btn" data-actopen="${esc(key)}" data-tip="클릭하여 관련 공지 상세 ${isOpen ? "접기" : "펼치기"}"><span>${esc(top.title)}${t.posts.length > 1 ? ` 외 ${t.posts.length - 1}건` : ""}</span></button>` : ""}
