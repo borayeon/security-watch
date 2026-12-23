@@ -472,18 +472,23 @@ app.get("/api/alerts/tray", (_req, res) => {
   for (const s of overview()) {
     for (const t of s.techs || []) {
       if (t.dueAt && t.dueAt < today) {
-        due.push({ id: `due:${s.id}:${t.id}:${t.dueAt}`, sev: sevMap[t.maxSeverity] || "", techs: t.name, title: `${s.name} · 기한 ${t.dueAt} 지남 (${t.needsUpdate ? `${t.currentVersion || "?"} → ${t.effectiveTarget} 업데이트` : "공지 확인"})` });
+        const todo = t.needsUpdate ? `${t.currentVersion || "?"} → ${t.effectiveTarget} 업데이트` : "관련 공지 확인";
+        due.push({ id: `due:${s.id}:${t.id}:${t.dueAt}`, sev: sevMap[t.maxSeverity] || "", techs: t.name, title: `${s.name} · 기한 ${t.dueAt} 지남 (${todo})`, systems: s.name, todo });
       }
       for (const p of t.posts || []) {
-        const cur = byPost.get(p.id) || { id: p.id, sev: sevMap[p.severity] || "", title: p.title, techs: new Set() };
+        const cur = byPost.get(p.id) || { id: p.id, sev: sevMap[p.severity] || "", title: p.title, techs: new Set(), systems: new Set(), todo: new Set() };
         cur.techs.add(t.name);
+        cur.systems.add(s.name);
+        cur.todo.add(t.needsUpdate ? `${t.name} ${t.currentVersion || "?"} → ${t.effectiveTarget} 업데이트` : `${t.name} 영향 확인`);
         byPost.set(p.id, cur);
       }
     }
   }
   const clean = (v) => String(v || "").replace(/[\t\r\n]+/g, " ").trim();
-  const lines = [...byPost.values()].map(x => `${clean(x.id)}\t${clean(x.sev)}\t${clean([...x.techs].join(", "))}\t${clean(x.title)}`)
-    .concat(due.map(x => `${clean(x.id)}\t${clean(x.sev)}\t${clean(x.techs)}\t${clean(x.title)}`));
+  const short = (set) => { const a = [...set]; return a.length > 2 ? `${a.slice(0, 2).join(", ")} 외 ${a.length - 2}` : a.join(", "); };
+  // 열: id, 심각도, 기술, 제목, 시스템, 할 일 (예전 트레이는 앞 4열만 씀)
+  const lines = [...byPost.values()].map(x => [x.id, x.sev, [...x.techs].join(", "), x.title, short(x.systems), short(x.todo)].map(clean).join("\t"))
+    .concat(due.map(x => [x.id, x.sev, x.techs, x.title, x.systems, x.todo].map(clean).join("\t")));
   res.type("text/plain; charset=utf-8").send(lines.join("\n"));
 });
 // 트레이가 끄기 직전에 불러, 모아 둔 변경을 바로 저장 (공용 폴더 모드는 1.5초씩 모았다가 저장하므로)

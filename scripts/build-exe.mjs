@@ -137,6 +137,7 @@ execFileSync(csc, [
   "/r:System.Windows.Forms.dll",
   "/r:System.Drawing.dll",
   path.join(root, "scripts", "TrayLauncher.cs"),
+  path.join(root, "scripts", "AlertWindow.cs"),
   versionCs
 ], { stdio: "inherit" });
 

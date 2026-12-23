@@ -2518,7 +2518,7 @@ function alertToast(p) {
   }
 }
 const loadSeen = () => loadJson(SEEN, null);
-async function checkNew() {
+async function checkNew(forceId = null) {
   try {
     const posts = await api("/api/posts?relevance=matched&fields=brief");
     const stored = loadSeen();
@@ -2528,7 +2528,7 @@ async function checkNew() {
     if (stored) {
       // 게시일이 7일 넘게 지난 공지(지난 공지 가져오기로 들어온 것)는 '새 공지' 알림에서 제외
       const recent = (p) => !p.published_at || Date.now() - new Date(p.published_at).getTime() < 7 * 86400000;
-      const fresh = posts.filter(p => !seen.has(p.id) && recent(p));
+      const fresh = posts.filter(p => !seen.has(p.id) && (recent(p) || p.id === forceId));
       fresh.forEach(p => { newIds.add(p.id); added = true; });
       fresh.slice(0, 5).forEach(alertToast);
     }
@@ -2552,7 +2552,8 @@ $("simulate").addEventListener("click", async () => {
   const seen = new Set(loadJson(SEEN, []) || []);
   seen.delete(target.id);
   localStorage.setItem(SEEN, JSON.stringify([...seen]));
-  checkNew();
+  // 시뮬레이션은 게시일이 7일 넘은 공지여도 알림 (예전엔 오래된 공지를 고르면 아무것도 안 떴음)
+  checkNew(target.id);
 });
 
 /* ───────── 툴팁 ───────── */

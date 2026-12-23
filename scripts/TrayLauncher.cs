@@ -44,9 +44,7 @@ namespace SecurityWatchLauncher
         // 확인 안 한 알림 (확인 버튼을 누를 때까지 남김, PC별 파일에 보관해 다시 켜도 유지)
         private static readonly List<string[]> _pendingAlerts = new List<string[]>();
         private static string _pendingFilePath;
-        private static Form _alertForm;
-        private static ListBox _alertList;
-        private static Label _alertHeader;
+        private static AlertWindow _alertForm;
         private static DateTime _remindAt = DateTime.MaxValue;
         private const int RemindMinutes = 30;
         private static EventWaitHandle _showSignal;
@@ -117,6 +115,7 @@ namespace SecurityWatchLauncher
         [STAThread]
         private static void Main(string[] args)
         {
+            try { SetProcessDPIAware(); } catch { } // 화면 배율 125%·150%에서 글자가 흐리지 않게
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -688,7 +687,7 @@ namespace SecurityWatchLauncher
         private static void ShowTestAlert()
         {
             if (_notify == null) return;
-            AddAlerts(new List<string[]> { new[] { "test:" + DateTime.Now.Ticks, "높음", "Windows Server", "[테스트] Microsoft 정기 보안 업데이트 권고" } });
+            AddAlerts(new List<string[]> { new[] { "test:" + DateTime.Now.Ticks, "높음", "Windows Server", "[테스트] Microsoft 정기 보안 업데이트 권고" } }, true);
         }
 
         private static void CheckNewAlertsAsync()
@@ -919,7 +918,8 @@ namespace SecurityWatchLauncher
         }
 
         // UI 스레드에서 호출
-        private static void AddAlerts(List<string[]> rows)
+        // userAsked: 사용자가 직접 누른 테스트는 대시보드를 쓰는 중이어도 바로 띄움
+        private static void AddAlerts(List<string[]> rows, bool userAsked = false)
         {
             if (_exiting) return;
             var have = new HashSet<string>();
@@ -929,12 +929,13 @@ namespace SecurityWatchLauncher
             if (!added) return;
             SavePendingAlerts();
             try { System.Media.SystemSounds.Exclamation.Play(); } catch { }
-            ShowAlertWindow(false);
+            ShowAlertWindow(userAsked);
             if (_alertDeferred && _notify != null)
                 _notify.ShowBalloonTip(5000, "Security Watch", "새 알림 " + _pendingAlerts.Count + "건 · 대시보드 작업을 마치면 알림 창을 띄웁니다.", ToolTipIcon.Info);
         }
 
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
         private static bool DashboardInFront()
         {
             try { IntPtr h = FindDashboardWindow(); return h != IntPtr.Zero && h == GetForegroundWindow(); }
@@ -963,13 +964,7 @@ namespace SecurityWatchLauncher
             if (!userAsked && !formShown && DashboardInFront()) { _alertDeferred = true; return; }
             _alertDeferred = false;
             if (_alertForm == null || _alertForm.IsDisposed) BuildAlertForm();
-            _alertList.BeginUpdate();
-            _alertList.Items.Clear();
-            foreach (var a in _pendingAlerts) _alertList.Items.Add(AlertLine(a));
-            _alertList.EndUpdate();
-            bool urgent = _pendingAlerts.Exists(a => a[1] == "긴급" || a[1] == "높음");
-            _alertHeader.Text = "확인하지 않은 알림 " + _pendingAlerts.Count + "건" + (urgent ? " (긴급·높음 포함)" : "");
-            _alertHeader.ForeColor = urgent ? Color.FromArgb(185, 28, 28) : Color.FromArgb(30, 41, 59);
+            _alertForm.SetAlerts(_pendingAlerts);
             _remindAt = DateTime.MaxValue;
             if (!_alertForm.Visible) _alertForm.Show();
             if (_alertForm.WindowState == FormWindowState.Minimized) _alertForm.WindowState = FormWindowState.Normal;
@@ -989,37 +984,11 @@ namespace SecurityWatchLauncher
 
         private static void BuildAlertForm()
         {
-            var font = new Font("Malgun Gothic", 10f);
-            var f = new Form
-            {
-                Text = "Security Watch 알림",
-                StartPosition = FormStartPosition.CenterScreen,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = true,
-                ShowInTaskbar = true,
-                TopMost = true,
-                ClientSize = new Size(560, 330),
-                Font = font,
-                Icon = _iconAlert
-            };
-            _alertHeader = new Label { AutoSize = false, Location = new Point(16, 14), Size = new Size(528, 26), Font = new Font("Malgun Gothic", 12f, FontStyle.Bold) };
-            var hint = new Label
-            {
-                AutoSize = false, Location = new Point(16, 42), Size = new Size(528, 20), ForeColor = Color.FromArgb(100, 116, 139),
-                Text = "'확인'을 누를 때까지 이 창이 남습니다. 그냥 닫으면 " + RemindMinutes + "분 뒤 다시 알려 드립니다."
-            };
-            _alertList = new ListBox { Location = new Point(16, 68), Size = new Size(528, 200), HorizontalScrollbar = true, IntegralHeight = false };
-            _alertList.DoubleClick += (s, e) => OpenDashboard();
-            var open = new Button { Text = "대시보드 열기", Location = new Point(206, 282), Size = new Size(120, 34) };
-            var later = new Button { Text = RemindMinutes + "분 뒤 다시", Location = new Point(334, 282), Size = new Size(100, 34) };
-            var ok = new Button { Text = "확인", Location = new Point(442, 282), Size = new Size(102, 34) };
-            open.Click += (s, e) => { OpenDashboard(); ConfirmAlerts(); };
-            later.Click += (s, e) => f.Close();
-            ok.Click += (s, e) => ConfirmAlerts();
-            f.AcceptButton = ok;
-            f.Controls.AddRange(new Control[] { _alertHeader, hint, _alertList, open, later, ok });
-            // X나 '나중에'로 닫으면 숨겨 두었다가 30분 뒤 다시
+            var f = new AlertWindow(_iconAlert, RemindMinutes);
+            f.OpenClicked += () => { OpenDashboard(); ConfirmAlerts(); };
+            f.LaterClicked += () => f.Close();
+            f.ConfirmClicked += () => ConfirmAlerts();
+            // 닫거나 '30분 뒤 다시'로 닫으면 숨겨 두었다가 30분 뒤 다시
             f.FormClosing += (s, e) =>
             {
                 if (_exiting || e.CloseReason == CloseReason.WindowsShutDown) return;
