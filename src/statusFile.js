@@ -9,6 +9,7 @@ import { appHome } from "./paths.js";
 
 const CHECK_MS = Number(process.env.STATUS_XLSX_CHECK_MS) || 5000;
 const QUIET_MS = Number(process.env.STATUS_XLSX_QUIET_MS) || 10000;
+const MAX_WAIT_MS = 30000; // 계속 바뀌어도(수집 중 등) 이만큼 지나면 한 번은 새로 만듦
 const LOCKED_RETRY_MS = 120000;
 
 export const statusFilePath = () => {
@@ -26,8 +27,18 @@ export function startStatusFile({ keyFn, build, keyDir }) {
   const file = statusFilePath();
   if (!file) return () => {};
   const keyFile = path.join(keyDir, "status-xlsx.key");
-  let seenKey = "", seenAt = 0, retryAt = 0, busy = false;
+  let seenKey = "", seenAt = 0, dirtySince = 0, writtenKey = "", retryAt = 0, busy = false;
   const readKey = () => { try { return fs.readFileSync(keyFile, "utf8").trim(); } catch { return ""; } };
+  const keyAge = () => { try { return fs.statSync(keyFile).mtimeMs; } catch { return 0; } };
+  const ver = (k) => Number(/^v(\d+)\|/.exec(k || "")?.[1] || 0);
+  // 엑셀이 열어 두면 쓰기로 열 수 없음 → 만들기 전에 가볍게 확인 (닫히면 다음 확인 때 바로 새로 고침)
+  const isOpenElsewhere = () => {
+    try { fs.closeSync(fs.openSync(file, "r+")); return false; }
+    catch (err) { return ["EPERM", "EBUSY", "EACCES"].includes(err.code); }
+  };
+  const tmpPrefix = `${path.basename(file)}.tmp.${String(os.hostname() || "pc").replace(/[^\w-]/g, "")}.`;
+  // 지난번에 꺼지면서 남은 내 임시 파일 정리
+  try { for (const n of fs.readdirSync(path.dirname(file))) if (n.startsWith(tmpPrefix)) fs.unlinkSync(path.join(path.dirname(file), n)); } catch {}
 
   const tick = () => {
     if (busy) return;
@@ -35,13 +46,23 @@ export function startStatusFile({ keyFn, build, keyDir }) {
     try { key = keyFn(); } catch { return; }
     if (!key) return;
     const now = Date.now();
-    if (key !== seenKey) { seenKey = key; seenAt = now; }
+    if (key !== seenKey) { seenKey = key; seenAt = now; if (!dirtySince && key !== writtenKey) dirtySince = now; }
     const missing = !fs.existsSync(file);
-    if (!missing && now - seenAt < QUIET_MS) return;   // 아직 바뀌는 중
-    if (now < retryAt) return;                          // 엑셀로 열려 있어 잠시 쉬는 중
-    if (!missing && readKey() === key) return;          // 나 또는 다른 PC가 이미 최신으로 만들어 둠
+    if (!missing && now - seenAt < QUIET_MS && now - (dirtySince || now) < MAX_WAIT_MS) return; // 아직 바뀌는 중
+    if (now < retryAt) return;                          // 저장 실패 뒤 잠시 쉬는 중
+    if (!missing) {
+      const saved = readKey();
+      if (saved === key) { writtenKey = key; dirtySince = 0; return; } // 나 또는 다른 PC가 이미 최신으로 만들어 둠
+      // 더 새 버전 프로그램이 최근(10분 안)에 만든 파일은 덮어쓰지 않음 (PC마다 버전이 다를 때 번갈아 쓰지 않게)
+      if (ver(saved) > ver(key) && now - keyAge() < 600000) return;
+      if (isOpenElsewhere()) {                          // 누군가 엑셀로 열어 둠 → 닫힐 때까지 기다림
+        if (!state.lockedSince) console.warn(`[XLSX] ${path.basename(file)} 파일이 열려 있어 새로 고치지 못했습니다. 엑셀을 닫으면 자동으로 새로 고칩니다.`);
+        state.lockedSince ||= new Date().toISOString();
+        return;
+      }
+    }
     busy = true;
-    const tmp = `${file}.tmp.${String(os.hostname() || "pc").replace(/[^\w-]/g, "")}.${process.pid}`; // 공용 폴더에서 다른 PC와 겹치지 않게
+    const tmp = path.join(path.dirname(file), tmpPrefix + process.pid); // 공용 폴더에서 다른 PC와 겹치지 않게
     try {
       fs.writeFileSync(tmp, build());
       try { fs.renameSync(tmp, file); }
@@ -50,12 +71,13 @@ export function startStatusFile({ keyFn, build, keyDir }) {
         if (["EPERM", "EBUSY", "EACCES"].includes(err.code)) {
           if (!state.lockedSince) console.warn(`[XLSX] ${path.basename(file)} 파일이 열려 있어 새로 고치지 못했습니다. 엑셀을 닫으면 자동으로 새로 고칩니다.`);
           state.lockedSince ||= new Date().toISOString();
-          retryAt = now + LOCKED_RETRY_MS;
+          retryAt = now + 15000;
           return;
         }
         throw err;
       }
       try { fs.writeFileSync(keyFile, key); } catch {}
+      writtenKey = key; dirtySince = 0;
       if (process.env.STATUS_XLSX_DEBUG) console.log("[XLSX] wrote", key);
       state.lastWritten = new Date().toISOString();
       state.lastError = ""; state.lockedSince = "";

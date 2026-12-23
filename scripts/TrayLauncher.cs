@@ -57,6 +57,10 @@ namespace SecurityWatchLauncher
         private static int _failCount; // 연속 응답 실패 횟수 (잠깐 늦은 것을 '중지됨'으로 보지 않기 위해)
         private static int _checkingAlerts;
         private static bool _alertsInitialized;
+        // 처음 보인 알림은 다음 확인(1분 뒤)에도 그대로 있어야 알림으로 띄움 (버전을 고치는 도중의 값으로 잠깐 생긴 항목은 무시)
+        private static HashSet<string> _alertCandidates = new HashSet<string>();
+        // 대시보드에서 작업 중이면 알림 창을 미뤄 두었다가 대시보드에서 벗어나면 띄움
+        private static bool _alertDeferred;
         private static readonly HashSet<string> _seenPostIds = new HashSet<string>();
         private static string _seenFilePath;
         private static volatile bool _restarting;
@@ -636,8 +640,8 @@ namespace SecurityWatchLauncher
             if (_exiting || _restarting) return;
             int tick = Interlocked.Increment(ref _tickCount);
             if (tick % 12 == 0) CheckNewAlertsAsync();
-            // 알림 창을 확인 없이 닫았으면 30분 뒤 다시 띄움
-            if (_pendingAlerts.Count > 0 && DateTime.Now >= _remindAt && (_alertForm == null || !_alertForm.Visible)) ShowAlertWindow(false);
+            // 알림 창을 확인 없이 닫았으면 30분 뒤 다시 띄움 · 대시보드 작업 때문에 미룬 알림은 대시보드에서 벗어나면 띄움
+            if (_pendingAlerts.Count > 0 && (_alertDeferred || DateTime.Now >= _remindAt) && (_alertForm == null || !_alertForm.Visible)) ShowAlertWindow(false);
             if (Interlocked.CompareExchange(ref _checking, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -710,6 +714,7 @@ namespace SecurityWatchLauncher
                     }
 
                     var fresh = new List<string[]>();
+                    var nextCandidates = new HashSet<string>();
                     bool dirtySeen = false;
                     foreach (var raw in body.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                     {
@@ -717,13 +722,14 @@ namespace SecurityWatchLauncher
                         if (cols.Length < 4) continue;
                         string id = cols[0].Trim();
                         if (string.IsNullOrEmpty(id)) continue;
-                        if (_seenPostIds.Add(id))
-                        {
-                            dirtySeen = true;
-                            if (_alertsInitialized) fresh.Add(cols);
-                        }
+                        if (_seenPostIds.Contains(id)) continue;
+                        if (_alertsInitialized && !_alertCandidates.Contains(id)) { nextCandidates.Add(id); continue; }
+                        _seenPostIds.Add(id);
+                        dirtySeen = true;
+                        if (_alertsInitialized) fresh.Add(cols);
                     }
 
+                    _alertCandidates = nextCandidates;
                     if (!_alertsInitialized)
                     {
                         _alertsInitialized = true;
@@ -926,6 +932,15 @@ namespace SecurityWatchLauncher
             SavePendingAlerts();
             try { System.Media.SystemSounds.Exclamation.Play(); } catch { }
             ShowAlertWindow(false);
+            if (_alertDeferred && _notify != null)
+                _notify.ShowBalloonTip(5000, "Security Watch", "새 알림 " + _pendingAlerts.Count + "건 · 대시보드 작업을 마치면 알림 창을 띄웁니다.", ToolTipIcon.Info);
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        private static bool DashboardInFront()
+        {
+            try { IntPtr h = FindDashboardWindow(); return h != IntPtr.Zero && h == GetForegroundWindow(); }
+            catch { return false; }
         }
 
         private static string AlertLine(string[] r)
@@ -945,6 +960,10 @@ namespace SecurityWatchLauncher
                 if (userAsked && _notify != null) _notify.ShowBalloonTip(3000, "Security Watch", "확인하지 않은 알림이 없습니다.", ToolTipIcon.Info);
                 return;
             }
+            // 대시보드에서 버전 등을 고치는 중이면 방해하지 않게 미룸 (트레이 빨간 표시는 그대로, 사용자가 직접 연 경우는 바로)
+            bool formShown = _alertForm != null && !_alertForm.IsDisposed && _alertForm.Visible;
+            if (!userAsked && !formShown && DashboardInFront()) { _alertDeferred = true; return; }
+            _alertDeferred = false;
             if (_alertForm == null || _alertForm.IsDisposed) BuildAlertForm();
             _alertList.BeginUpdate();
             _alertList.Items.Clear();
