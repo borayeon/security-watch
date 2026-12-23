@@ -4,6 +4,7 @@
 // - 누군가 엑셀로 열어 두면 바꿔 쓸 수 없으니, 그동안은 건너뛰고 2분 뒤 다시 시도
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { appHome } from "./paths.js";
 
 const CHECK_MS = Number(process.env.STATUS_XLSX_CHECK_MS) || 15000;
@@ -40,7 +41,7 @@ export function startStatusFile({ keyFn, build, keyDir }) {
     if (now < retryAt) return;                          // 엑셀로 열려 있어 잠시 쉬는 중
     if (!missing && readKey() === key) return;          // 나 또는 다른 PC가 이미 최신으로 만들어 둠
     busy = true;
-    const tmp = `${file}.tmp.${process.pid}`;
+    const tmp = `${file}.tmp.${String(os.hostname() || "pc").replace(/[^\w-]/g, "")}.${process.pid}`; // 공용 폴더에서 다른 PC와 겹치지 않게
     try {
       fs.writeFileSync(tmp, build());
       try { fs.renameSync(tmp, file); }
