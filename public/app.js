@@ -977,7 +977,7 @@ function renderIssues() {
       <div class="act-row">
         ${actScoreBox(sevTop)}
         <div class="act-body">
-          <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}${dueBadge(t.dueAt)}</div>
+          <div class="act-title">${hasNew ? `<span class="badge new">NEW</span>` : ""}${dueBadge(t.dueAt)}<strong>${esc(t.name)}</strong><a class="act-sys" href="#systems" data-open="${esc(s.id)}" data-tip="시스템 관리에서 열기">${esc(s.name)}</a>${stateTag}</div>
           <div class="act-desc">${a.text}</div>
           ${impactSummary(t)}
           ${top ? `<button type="button" class="act-post-btn" data-actopen="${esc(key)}" data-tip="클릭하여 관련 공지 상세 ${isOpen ? "접기" : "펼치기"}"><span>${esc(top.title)}${t.posts.length > 1 ? ` 외 ${t.posts.length - 1}건` : ""}</span></button>` : ""}

@@ -611,6 +611,7 @@ main { max-width: 1140px; width: 100%; margin: 0 auto; padding: 24px 28px 44px; 
 .act-post-btn:hover { color: var(--blue); text-decoration: underline; filter: none; }
 
 .act-btns { display: flex; gap: 6px; align-items: center; flex: none; }
+.act-btns .btn-toggle { min-width: 86px; justify-content: center; } /* 공지 N건 버튼 너비를 맞춰 줄마다 버튼 위치 정렬 */
 .act-btns button {
   height: 32px;
   padding: 0 11px;
