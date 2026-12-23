@@ -396,9 +396,8 @@ namespace SecurityWatchLauncher
                 string tempExe = targetExe + ".tmp." + Process.GetCurrentProcess().Id;
                 try
                 {
-                    using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourceName))
+                    using (var stream = OpenServerResource())
                     {
-                        if (stream == null) throw new InvalidOperationException("내장 서버 리소스를 찾을 수 없습니다: " + ResourceName);
                         using (var gz = new GZipStream(stream, CompressionMode.Decompress))
                         using (var outFs = File.Create(tempExe))
                         {
@@ -413,6 +412,28 @@ namespace SecurityWatchLauncher
                 }
             }
             throw new InvalidOperationException("서버 실행 파일의 무결성을 확인하지 못했습니다: " + targetExe);
+        }
+
+        // 내장 서버(압축) 읽기: 공용 폴더에서 실행하면 리소스를 그냥 읽을 때 네트워크로 4KB씩 나눠 읽어 10초 넘게 걸림
+        // → exe 파일을 한 번에 크게 읽은 뒤 그 안에서 리소스 위치(길이 4바이트 + gzip 머리)를 찾아 씀. 못 찾으면 원래 방식
+        private static Stream OpenServerResource()
+        {
+            try
+            {
+                byte[] all = File.ReadAllBytes(Assembly.GetExecutingAssembly().Location);
+                int len = AppInfo.ServerGzLength;
+                byte[] head = BitConverter.GetBytes(len);
+                for (int i = 0; i + 6 + len <= all.Length; i++)
+                {
+                    if (all[i] == head[0] && all[i + 1] == head[1] && all[i + 2] == head[2] && all[i + 3] == head[3]
+                        && all[i + 4] == 0x1f && all[i + 5] == 0x8b)
+                        return new MemoryStream(all, i + 4, len, false);
+                }
+            }
+            catch { }
+            var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourceName);
+            if (s == null) throw new InvalidOperationException("내장 서버 리소스를 찾을 수 없습니다: " + ResourceName);
+            return s;
         }
 
         private static void CleanupOldBins(string binRoot, string currentHash)

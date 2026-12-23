@@ -120,10 +120,11 @@ const versionCs = path.join(eDir, "AppVersion.cs");
 const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 const serverSha = sha(fs.readFileSync(serverExe));
 const serverDir = sha(fs.readFileSync(serverGz)).slice(0, 12);
+const serverGzLength = fs.statSync(serverGz).size;
 fs.writeFileSync(versionCs, `[assembly: System.Reflection.AssemblyVersion("${appVersion}.0")]
 [assembly: System.Reflection.AssemblyFileVersion("${appVersion}.0")]
 [assembly: System.Reflection.AssemblyProduct("Security Watch")]
-namespace SecurityWatchLauncher { internal static class AppInfo { public const string Version = "${appVersion}"; public const string ServerSha256 = "${serverSha}"; public const string ServerDir = "${serverDir}"; } }
+namespace SecurityWatchLauncher { internal static class AppInfo { public const string Version = "${appVersion}"; public const string ServerSha256 = "${serverSha}"; public const string ServerDir = "${serverDir}"; public const int ServerGzLength = ${serverGzLength}; } }
 `);
 execFileSync(csc, [
   "/nologo",
