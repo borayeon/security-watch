@@ -86,7 +86,8 @@ function sheetXml(sheet) {
     ? `<cols>${sheet.cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols>` : "";
   const freeze = sheet.header && sheet.rows.length > 1
     ? `<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>` : "";
-  const filter = sheet.header && sheet.rows.length > 1 ? `<autoFilter ref="A1:${lastRef}"/>` : "";
+  const filterRows = Math.max(1, sheet.filterRows || sheet.rows.length); // 맨 아래 안내 줄은 필터·정렬에서 뺌
+  const filter = sheet.header && sheet.rows.length > 1 ? `<autoFilter ref="A1:${colName(nCols - 1)}${filterRows}"/>` : "";
   const merges = sheet.merges?.length ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map(m => `<mergeCell ref="${m}"/>`).join("")}</mergeCells>` : "";
   const hl = links.length ? `<hyperlinks>${links.map((l, i) => `<hyperlink ref="${l.ref}" r:id="rId${i + 1}"/>`).join("")}</hyperlinks>` : "";
   const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -152,7 +153,7 @@ export function buildXlsx(sheets) {
     sheetRels.push(i + 1);
   });
   const defined = sheets.map((sh, i) => (sh.header && sh.rows.length > 1)
-    ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${sheetName(sh.name).replace(/'/g, "''")}'!$A$1:$${colName(Math.max(1, sh.cols?.length || 0, ...sh.rows.map(r => r.length)) - 1)}$${sh.rows.length}</definedName>` : "").join("");
+    ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${sheetName(sh.name).replace(/'/g, "''")}'!$A$1:$${colName(Math.max(1, sh.cols?.length || 0, ...sh.rows.map(r => r.length)) - 1)}$${sh.filterRows || sh.rows.length}</definedName>` : "").join("");
   files.unshift(
     { name: "[Content_Types].xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

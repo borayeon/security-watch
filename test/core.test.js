@@ -708,3 +708,17 @@ test("엑셀 현황 파일: 올바른 ZIP, 시트 이름, 수식으로 실행되
   assert.match(files["xl/worksheets/sheet3.xml"], /1\.2\.2/);
   assert.match(files["xl/worksheets/_rels/sheet1.xml.rels"], /https:\/\/example.com\/a/);
 });
+
+test("버전 기록: 업데이트 완료한 공지를 남기고, 지운 기술의 기록도 보관", async () => {
+  const { getDeletedHistory } = await import("../src/systems.js");
+  saveSystems([{ id: "s-h", name: "기록", techs: [{ id: "t-h", name: "OpenSSL", currentVersion: "3.0.1" }] }]);
+  completeUpdate("s-h", "t-h", "2026-12-20", "3.0.2", ["post-x"]);
+  const t = getSystems()[0].techs[0];
+  assert.deepEqual(t.versionLog.at(-1).notices, ["post-x"]);
+  const before = getDeletedHistory().length;
+  saveSystems([{ id: "s-h", name: "기록", techs: [] }]);
+  const kept = getDeletedHistory().slice(before);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].tech, "OpenSSL");
+  assert.deepEqual(kept[0].versionLog.map(e => e.to), ["3.0.1", "3.0.2"]);
+});

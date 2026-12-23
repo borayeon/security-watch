@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { appHome, writeFileAtomic } from "./paths.js";
-import { getSystems, replaceSystems } from "./systems.js";
+import { getSystems, getDeletedHistory, replaceSystems } from "./systems.js";
 import { listPosts, updateStatus, saveDb, getMeta, setMeta, deleteMeta, deleteMetaPrefix, listMeta } from "./db.js";
 import { getSettings, updateSettings } from "./settings.js";
 
@@ -37,6 +37,7 @@ export function buildBackup() {
     format: BACKUP_FORMAT,
     createdAt: new Date().toISOString(),
     systems: getSystems(),
+    deletedHistory: getDeletedHistory(),
     postStates: posts,
     settings
   };
@@ -100,7 +101,7 @@ export function listBackupFiles() {
 export function restoreBackup(b) {
   validate(b);
   const safety = saveBackupFile("before-restore");
-  replaceSystems(b.systems);
+  replaceSystems(b.systems, b.deletedHistory);
 
   const posts = listPosts({ limit: 0 });
   const byId = new Map(posts.map(p => [p.id, p]));

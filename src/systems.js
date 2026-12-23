@@ -95,16 +95,40 @@ export function saveSystemsMerged(list, baseRev) {
   });
 }
 
+// 지운 시스템·기술의 버전 기록은 따로 모아 둠 (현황 엑셀의 '업데이트 기록'에 '(삭제됨)'으로 계속 보임)
+const deletedFile = path.join(path.dirname(file), "version-history-deleted.json");
+export function getDeletedHistory() {
+  try { const v = JSON.parse(fs.readFileSync(deletedFile, "utf8")); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function keepDeletedHistory(prevList, nextList) {
+  const alive = new Set(nextList.flatMap(s => (s.techs || []).map(t => t.id)));
+  const gone = [];
+  const at = new Date().toISOString(), user = actor();
+  for (const s of prevList) for (const t of s.techs || []) {
+    if (alive.has(t.id) || !(t.versionLog || []).length) continue;
+    gone.push({ system: s.name, tech: t.name, deletedAt: at, ...(user && { deletedBy: user }), versionLog: t.versionLog });
+  }
+  if (gone.length) writeFileAtomic(deletedFile, JSON.stringify([...getDeletedHistory(), ...gone], null, 2), "utf8");
+}
+
 function write(list) {
+  try { if (fs.existsSync(file)) keepDeletedHistory(JSON.parse(fs.readFileSync(file, "utf8")), list); }
+  catch (err) { console.warn("[SYSTEMS] 지운 기술의 버전 기록 보관 실패:", err.message); }
   const text = JSON.stringify(list, null, 2);
   writeFileAtomic(file, text, "utf8");
   remember(text);
 }
 
 // 백업 복원: 처리 기록·이력까지 그대로 덮어씀 (형식 검사는 backup.js에서)
-function replaceSystemsRaw(list) {
+function replaceSystemsRaw(list, deletedHistory) {
   if (!Array.isArray(list)) throw new Error("시스템 목록은 배열이어야 합니다.");
   write(list);
+  // 백업에 든 지운 기술 기록도 합침 (같은 기록은 한 번만)
+  if (Array.isArray(deletedHistory) && deletedHistory.length) {
+    const cur = getDeletedHistory(), seen = new Set(cur.map(d => JSON.stringify(d)));
+    const add = deletedHistory.filter(d => d && typeof d === "object" && !seen.has(JSON.stringify(d)));
+    if (add.length) writeFileAtomic(deletedFile, JSON.stringify([...cur, ...add], null, 2), "utf8");
+  }
 }
 
 function saveSystemsRaw(list) {
@@ -150,7 +174,7 @@ function saveSystemsRaw(list) {
 
 // 현재 버전 변경 이력 (버전 대장용). 자동 저장으로 입력 중간값이 쌓이지 않도록
 // 같은 출처의 변경이 2분 안에 이어지면 하나로 합침
-const VLOG_MAX = 100, VLOG_MERGE_MS = 2 * 60 * 1000;
+const VLOG_MAX = 1000, VLOG_MERGE_MS = 2 * 60 * 1000;
 export function logVersionChange(log, from, to, source, at = new Date().toISOString()) {
   const out = (Array.isArray(log) ? log : []).map(e => ({ ...e }));
   from = str(from); to = str(to);
@@ -212,6 +236,9 @@ function completeUpdateRaw(systemId, techId, actionDate, target, ackIds = [], pr
   tech.acks = { ...(tech.acks || {}) };
   for (const id of acked) tech.acks[id] = { status: "done", at, by: "update", prev: prev[id] || "", ...(user && { user }) };
   tech.versionLog = logVersionChange(tech.versionLog, tech.currentVersion, to, "update");
+  // 어떤 공지 때문에 올렸는지 (현황 엑셀에 공지 제목으로 보여 줌)
+  const lastLog = tech.versionLog.at(-1);
+  if (lastLog?.source === "update" && lastLog.to === to && acked.length) lastLog.notices = acked;
   tech.currentVersion = to;
   tech.targetVersion = "";
   tech.updatedAt = at;

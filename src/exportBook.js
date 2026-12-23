@@ -12,8 +12,10 @@ function localDateTime(iso) {
 }
 const day = (v) => String(v || "").slice(0, 10);
 const muted = (v) => ({ v, s: ST.muted });
+const HOW = { manual: "직접 입력", collect: "자동 확인", agent: "자동 보고", import: "일괄 등록", update: "업데이트 완료", undo: "업데이트 취소" };
 
-export function buildStatusWorkbook({ systems }) {
+export function buildStatusWorkbook({ systems, posts = [], deleted = [] }) {
+  const titleOf = new Map(posts.map(p => [p.id, p]));
   const now = new Date(), today = day(localDateTime(now.toISOString()));
   const techs = systems.flatMap(s => (s.techs || []).map(t => ({ s, t })));
   const footer = () => [[], [muted(`기준 ${localDateTime(now.toISOString())} · 자세한 공지와 처리는 Security Watch 대시보드에서`)]];
@@ -46,16 +48,28 @@ export function buildStatusWorkbook({ systems }) {
       : !String(t.currentVersion || "").trim() ? { v: "버전 입력 필요", s: ST.warn }
       : t.posts?.length ? { v: "공지 확인 필요", s: ST.warn } : { v: "최신", s: ST.good };
     ledger.push([{ v: s.name, s: ST.bold }, t.name, t.currentVersion || muted("미입력"), state, day(localDateTime(log.at(-1)?.at || t.updatedAt))]);
-    for (const e of log) if (e.to !== e.from) hist.push({ e, s, t });
+    for (const e of log) if (e.to !== e.from) hist.push({ e, sys: s.name, tech: t.name, t });
   }
+  for (const d of deleted) for (const e of d.versionLog || []) if (e.to !== e.from) hist.push({ e, sys: d.system, tech: `${d.tech} (삭제됨)`, t: {} });
   hist.sort((a, b) => String(b.e.at || "").localeCompare(String(a.e.at || "")));
-  const histRows = [["일시", "시스템", "기술", "이전 버전", "바뀐 버전", "바꾼 사람"]];
-  for (const { e, s, t } of hist) histRows.push([localDateTime(e.at), s.name, t.name, e.from || muted("(없음)"), { v: e.to || "(없음)", s: ST.bold }, e.user || ""]);
+  const histRows = [["일시", "시스템", "기술", "이전 버전", "바뀐 버전", "어떻게", "관련 공지", "바꾼 사람"]];
+  for (const { e, sys, tech, t } of hist) {
+    // 업데이트 완료로 정리한 공지 (예전 기록은 업데이트 이력에서 찾음)
+    const ids = e.notices || (e.source === "update" ? (t.history || []).find(h => h.to === e.to)?.acked : null) || [];
+    const ps = ids.map(id => titleOf.get(id)).filter(Boolean);
+    const notice = ps.length ? (ps[0].link ? { v: ps[0].title + (ps.length > 1 ? ` 외 ${ps.length - 1}건` : ""), link: ps[0].link } : ps[0].title) : "";
+    histRows.push([localDateTime(e.at), sys, tech, e.from || muted("(없음)"), { v: e.to || "(없음)", s: ST.bold }, HOW[e.source] || "", notice, e.user || ""]);
+  }
   if (histRows.length === 1) histRows.push([muted("아직 기록된 버전 변경이 없습니다.")]);
 
+  // 맨 아래 '기준 시각' 줄은 표 너비만큼 합쳐서 한 줄로
+  const sheet = (name, cols, rows, extra = {}) => {
+    const all = [...rows, ...footer()], last = String.fromCharCode(64 + cols.length);
+    return { name, header: true, cols, rows: all, filterRows: rows.length, merges: [`A${all.length}:${last}${all.length}`], ...extra };
+  };
   return buildXlsx([
-    { name: "조치할 것", header: true, tabSelected: true, cols: [22, 24, 16, 18, 16, 60], rows: [...todo, ...footer()] },
-    { name: "버전 대장", header: true, cols: [22, 24, 18, 30, 13], rows: [...ledger, ...footer()] },
-    { name: "업데이트 기록", header: true, cols: [17, 22, 24, 18, 18, 14], rows: [...histRows, ...footer()] }
+    sheet("조치할 것", [22, 24, 16, 20, 20, 60], todo, { tabSelected: true }),
+    sheet("버전 대장", [22, 24, 18, 30, 15], ledger),
+    sheet("업데이트 기록", [17, 22, 24, 16, 16, 13, 50, 14], histRows)
   ]);
 }

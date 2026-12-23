@@ -7,7 +7,7 @@ import path from "node:path";
 import sea from "node:sea";
 import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, getSavedRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
 import { matchTechnologies, techMatches, keywords } from "./matcher.js";
-import { getSystems, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
+import { getSystems, getDeletedHistory, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
 import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
@@ -650,7 +650,7 @@ app.get("/api/backup", (_req, res) => {
   res.type("application/json").send(JSON.stringify(b, null, 2));
 });
 // 사람이 읽기 쉬운 엑셀 현황: 버튼으로 받거나, 프로그램 폴더의 Security-Watch-현황.xlsx(자동 새로 고침)를 열어 봄
-const statusWorkbook = () => buildStatusWorkbook({ systems: overview(), posts: listPosts({ limit: 0 }), by: actor(), shared: sharedMode });
+const statusWorkbook = () => buildStatusWorkbook({ systems: overview(), posts: listPosts({ limit: 0 }), deleted: getDeletedHistory() });
 app.get("/api/export/status-file", (_req, res) => res.json(statusFileInfo()));
 app.get("/api/export/xlsx", (_req, res) => {
   const d = new Date(), p = (n) => String(n).padStart(2, "0");
@@ -803,7 +803,7 @@ async function start() {
       const saved = getSavedRev();
       if (!saved) return "";
       const agents = crypto.createHash("sha1").update(JSON.stringify(getAgents())).digest("hex").slice(0, 10);
-      return ["v2", sharedMode ? saved : `${bootTag}.${saved}`, systemsRev(), agents, localDay()].join("|");
+      return ["v3", sharedMode ? saved : `${bootTag}.${saved}`, systemsRev(), agents, localDay()].join("|");
     }
   });
   const server = app.listen(port, host, () => {
