@@ -1038,8 +1038,32 @@ namespace SecurityWatchLauncher
             try { if (_ui != null && !_ui.IsDisposed) _ui.Dispose(); } catch { }
         }
 
+        [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+        private const uint WM_CLOSE = 0x0010;
+
+        // 종료할 때 이 프로그램이 연 대시보드 창(제목이 정확히 'Security Watch'인 Edge 앱 창)도 닫음
+        // 화면에 저장 안 한 변경이 있으면 창이 먼저 저장을 보내고 '나가기' 확인을 띄우므로, 서버는 잠시 기다렸다가 끔
+        private static void CloseDashboardWindow()
+        {
+            try
+            {
+                IntPtr h = FindDashboardWindow();
+                if (h == IntPtr.Zero) return;
+                PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                var sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 3000)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(100);
+                    if (FindDashboardWindow() == IntPtr.Zero) return;
+                }
+            }
+            catch { }
+        }
+
         private static void ExitApp()
         {
+            CloseDashboardWindow();
             Cleanup();
             Application.Exit();
         }

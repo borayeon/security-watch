@@ -1490,7 +1490,8 @@ document.addEventListener("change", (e) => {
   const el = e.target;
   if (el.closest?.("#systems") && el.dataset.s !== undefined && el.dataset.f && dirty) setDirty(true, 200);
 });
-window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+// 창을 닫을 때(트레이에서 종료할 때 포함) 저장 안 한 변경이 있으면 바로 저장을 보내고 확인을 띄움
+window.addEventListener("beforeunload", (e) => { if (dirty) { saveAll(true).catch(() => {}); e.preventDefault(); e.returnValue = ""; } });
 
 /* ───────── KISA 기술 자동 추천 ───────── */
 const sugBox = $("suggestBox");
@@ -2699,6 +2700,21 @@ function scheduleFastPoll() {
     if (!$("tab-posts").hidden) loadPosts();
   }, 8000);
 }
+let healthFails = 0;
+function showStopped(on) {
+  let el = document.getElementById("stoppedOverlay");
+  if (!on) { el?.remove(); return; }
+  if (el) return;
+  el = document.createElement("div");
+  el.id = "stoppedOverlay";
+  el.setAttribute("role", "alertdialog");
+  el.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center";
+  el.innerHTML = '<div style="background:#fff;border-radius:12px;padding:28px 32px;max-width:420px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.3)">' +
+    '<div style="font-size:18px;font-weight:700;margin-bottom:8px">Security Watch가 종료되었습니다</div>' +
+    '<div style="color:#475569;font-size:14px;line-height:1.6">이 창은 닫아도 됩니다. 프로그램을 다시 실행하면 자동으로 다시 연결됩니다.</div>' +
+    '<button type="button" style="margin-top:16px" onclick="window.close()">창 닫기</button></div>';
+  document.body.appendChild(el);
+}
 async function health() {
   try {
     const h = await api("/api/health");
@@ -2712,7 +2728,13 @@ async function health() {
     renderLastCollect(h);
     if (h.collecting || h.enriching) scheduleFastPoll();
   }
-  catch { $("health").textContent = "● 연결 오류"; $("health").classList.remove("ok"); }
+  catch {
+    $("health").textContent = "● 연결 오류"; $("health").classList.remove("ok");
+    // 연속으로 연결이 안 되면 프로그램이 꺼진 것: 화면에 분명히 알림 (다시 켜지면 자동으로 사라짐)
+    if (++healthFails >= 2) showStopped(true);
+    return;
+  }
+  healthFails = 0; showStopped(false);
 }
 showTab(location.hash.slice(1));
 (async () => {
@@ -2723,6 +2745,8 @@ showTab(location.hash.slice(1));
 })();
 // 서버가 잠시 꺼져 있어도 콘솔에 처리되지 않은 오류가 쌓이지 않게 각각 잡아 둠 (상태 표시는 health()가 담당)
 const quiet = (fn) => Promise.resolve().then(fn).catch(() => {});
+// 프로그램이 꺼졌는지 10초마다 가볍게 확인 (꺼지면 안내를 띄우고, 다시 켜지면 없앰)
+setInterval(() => { fetch("/api/rev", { cache: "no-store" }).then(r => { if (!r.ok) throw 0; if (healthFails) quiet(health); }).catch(() => quiet(health)); }, 10000);
 setInterval(() => { quiet(health); quiet(loadSystems); quiet(loadStats); quiet(checkNew); if (!$("tab-posts").hidden) quiet(loadPosts); }, 60000);
 // 공용 폴더 모드: 4초마다 데이터 판을 확인해서 다른 팀원이 바꾼 내용을 바로 반영
 let sharedWatch = null, sharedRev = "";
