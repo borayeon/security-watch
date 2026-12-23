@@ -1,5 +1,5 @@
 // 사람이 바로 읽을 수 있는 엑셀 현황 파일 (이슈 현황 · 보안공지 · 버전 대장 · 시스템 관리)
-// 버튼을 누를 때만 메모리에서 만들어 내려보내고, 디스크에는 아무것도 남기지 않음
+// 버튼으로 내려받거나, statusFile.js가 프로그램 폴더의 Security-Watch-현황.xlsx로 자동 저장
 import { buildXlsx, ST } from "./xlsx.js";
 
 const VLOG_SRC = { manual: "직접 입력", collect: "자동 수집", agent: "자동 보고", import: "일괄 등록", update: "업데이트 완료", undo: "업데이트 취소" };
@@ -65,7 +65,7 @@ export function buildStatusWorkbook({ systems, posts, by = "", shared = false })
       [{ v: "영향 판정", s: ST.bold }, "취약: 현재 버전이 공지의 영향 범위에 들어감 · 해당 없음: 범위 밖이거나 이미 해결 버전 이상 · 확인 필요: 공지에 버전 정보가 없거나 현재 버전이 없음"],
       [{ v: "조치 기한", s: ST.bold }, "공지 게시일(또는 처음 받은 날)부터 심각도별 기한을 더한 날입니다."],
       [{ v: "프로그램 폴더 안 파일", s: ST.bold }, "config\\systems.json: 시스템·기술·버전 · data\\security-watch.sqlite: 공지와 처리 상태 · data\\backups: 자동 백업 · logs: 실행 기록 (모두 프로그램이 쓰는 파일이라 직접 고치지 마세요)"],
-      [{ v: "주의", s: ST.bold }, { v: "사내 보안 정보입니다. 필요한 사람에게만 공유하세요. 이 파일을 고쳐도 프로그램에는 반영되지 않습니다.", s: ST.warn }]
+      [{ v: "주의", s: ST.bold }, { v: "사내 보안 정보입니다. 필요한 사람에게만 공유하세요. 이 파일을 고쳐도 프로그램에는 반영되지 않습니다. 프로그램 폴더의 Security-Watch-현황.xlsx는 데이터가 바뀌면 자동으로 새로 고쳐지니, 메모가 필요하면 다른 이름으로 저장해서 쓰세요.", s: ST.warn }]
     ],
     merges: ["A1:B1"]
   };

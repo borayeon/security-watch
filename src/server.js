@@ -2,9 +2,10 @@ import "./env.js";
 import express from "express";
 import cron from "node-cron";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import sea from "node:sea";
-import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
+import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, getSavedRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
 import { matchTechnologies, techMatches, keywords } from "./matcher.js";
 import { getSystems, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
 import { collectKisa, backfillKisa } from "./collector.js";
@@ -14,6 +15,7 @@ import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from 
 import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
 import { buildStatusWorkbook } from "./exportBook.js";
+import { startStatusFile, statusFileInfo } from "./statusFile.js";
 import { sendDueDigest, sendTestMail } from "./notifier.js";
 import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agents.js";
 import { EDITION, EDITION_NAME, features } from "./edition.js";
@@ -647,11 +649,13 @@ app.get("/api/backup", (_req, res) => {
   res.setHeader("Content-Disposition", `attachment; filename="security-watch-backup-${day}.json"`);
   res.type("application/json").send(JSON.stringify(b, null, 2));
 });
-// 사람이 읽기 쉬운 엑셀 현황 (누를 때만 만들고 저장해 두지 않음)
+// 사람이 읽기 쉬운 엑셀 현황: 버튼으로 받거나, 프로그램 폴더의 Security-Watch-현황.xlsx(자동 새로 고침)를 열어 봄
+const statusWorkbook = () => buildStatusWorkbook({ systems: overview(), posts: listPosts({ limit: 0 }), by: actor(), shared: sharedMode });
+app.get("/api/export/status-file", (_req, res) => res.json(statusFileInfo()));
 app.get("/api/export/xlsx", (_req, res) => {
   const d = new Date(), p = (n) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
-  const buf = buildStatusWorkbook({ systems: overview(), posts: listPosts({ limit: 0 }), by: actor(), shared: sharedMode });
+  const buf = statusWorkbook();
   const name = `Security-Watch-현황-${stamp}.xlsx`;
   res.setHeader("Content-Disposition", `attachment; filename="Security-Watch-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`);
   res.type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").send(buf);
@@ -790,6 +794,18 @@ async function start() {
   if (!sharedMode) syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
   recompute();
   recomputeSeverities();
+  const bootTag = Date.now().toString(36);
+  const stopStatusFile = startStatusFile({
+    keyDir: path.join(appHome, "data"),
+    build: statusWorkbook,
+    // 데이터 · 시스템 목록 · 다른 사이트 보고 · 날짜(기한 지남 표시) 중 하나라도 바뀌면 새로 만듦
+    keyFn: () => {
+      const saved = getSavedRev();
+      if (!saved) return "";
+      const agents = crypto.createHash("sha1").update(JSON.stringify(getAgents())).digest("hex").slice(0, 10);
+      return [sharedMode ? saved : `${bootTag}.${saved}`, systemsRev(), agents, localDay()].join("|");
+    }
+  });
   const server = app.listen(port, host, () => {
     console.log(`Security Watch: http://${host}:${port}`);
     if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
@@ -829,6 +845,7 @@ async function start() {
   });
 
   const shutdown = () => {
+    try { stopStatusFile(); } catch {}
     try { digestTask.stop(); } catch {}
     try { localTask?.stop(); } catch {}
     try { receiver?.close(); } catch {}

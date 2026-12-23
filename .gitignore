@@ -16,3 +16,5 @@ data/
 # 시스템 정보가 담긴 CSV (양식 예시만 커밋)
 *.csv
 !config/systems.example.csv
+# 자동 저장되는 엑셀 현황 파일 (사내 정보)
+*.xlsx

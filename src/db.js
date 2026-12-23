@@ -37,6 +37,8 @@ function mut(sql, params) {
   dataRev++;
 }
 export const getDataRev = () => dataRev;
+// 공용 모드: 모든 PC가 같은 값을 보는 저장 번호 (아직 저장 안 한 변경이 있으면 "")
+export const getSavedRev = () => (sharedMode ? (pendingOps.length ? "" : diskRev) : `local:${dataRev}`);
 function loadFromDisk() {
   const rev = readRev(), stamp = fileStamp(dbFile);
   applyFile(fs.readFileSync(dbFile), stamp, rev);

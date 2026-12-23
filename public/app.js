@@ -2126,13 +2126,15 @@ $("expMd").addEventListener("click", () => {
   note("Markdown 보고서를 다운로드했습니다.");
 });
 
-// 사람이 읽기 쉬운 엑셀 현황 파일 (서버가 누를 때만 만들어 내려보냄)
+// 사람이 읽기 쉬운 엑셀 현황 파일 (내려받기 · 프로그램 폴더에도 자동 저장)
 $("expXlsx").addEventListener("click", () => {
   const a = document.createElement("a");
   a.href = "/api/export/xlsx";
   a.download = "";
   document.body.appendChild(a); a.click(); a.remove();
-  note("엑셀 현황 파일을 내려받는 중입니다. 다운로드 폴더를 확인하세요.");
+  api("/api/export/status-file").then(i => note(i.file
+    ? `엑셀 현황 파일을 내려받는 중입니다. 같은 내용이 프로그램 폴더의 ${i.file.split(/[\\/]/).pop()}에도 자동으로 저장되어 있습니다(데이터가 바뀌면 새로 고침).`
+    : "엑셀 현황 파일을 내려받는 중입니다. 다운로드 폴더를 확인하세요.")).catch(() => note("엑셀 현황 파일을 내려받는 중입니다. 다운로드 폴더를 확인하세요."));
 });
 
 $("expCsv").addEventListener("click", () => {
