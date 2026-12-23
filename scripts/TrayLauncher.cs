@@ -40,6 +40,16 @@ namespace SecurityWatchLauncher
         private static ToolStripMenuItem _statusItem;
         private static Icon _iconOn;
         private static Icon _iconOff;
+        private static Icon _iconAlert;
+        // 확인 안 한 알림 (확인 버튼을 누를 때까지 남김, PC별 파일에 보관해 다시 켜도 유지)
+        private static readonly List<string[]> _pendingAlerts = new List<string[]>();
+        private static string _pendingFilePath;
+        private static Form _alertForm;
+        private static ListBox _alertList;
+        private static Label _alertHeader;
+        private static DateTime _remindAt = DateTime.MaxValue;
+        private const int RemindMinutes = 30;
+        private static EventWaitHandle _showSignal;
         private static System.Windows.Forms.Timer _timer;
         private static bool? _lastState;
         private static int _checking;
@@ -113,17 +123,34 @@ namespace SecurityWatchLauncher
             string pcTag = shared ? "-" + Environment.MachineName : "";
             _logPath = Path.Combine(_exeDir, "logs", "server" + pcTag + ".log");
             _seenFilePath = Path.Combine(_exeDir, "data", "tray-seen" + pcTag + ".txt");
+            _pendingFilePath = Path.Combine(_exeDir, "data", "tray-pending" + pcTag + ".txt");
             LoadSeenPostIds();
+            LoadPendingAlerts();
             bool noBrowser = Array.Exists(args, a => string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase));
             string connectHost = (_host == "0.0.0.0" || _host == "::") ? "127.0.0.1" : _host;
             _url = "http://" + connectHost + ":" + _port;
 
+            // 이 PC에서는 한 개만 실행 (폴더·단계·포트가 달라도). 이미 실행 중이면 그쪽 대시보드를 앞으로 띄우고 끝냄
             bool createdNew;
-            using (var mutex = new Mutex(true, "Global\\SecurityWatchExe_" + _port, out createdNew))
+            Mutex mutex;
+            try { mutex = new Mutex(true, "Global\\SecurityWatchTray", out createdNew); }
+            catch (UnauthorizedAccessException) { mutex = null; createdNew = false; } // 다른 Windows 계정이 실행 중
+            using (mutex)
             {
                 if (!createdNew)
                 {
-                    if (!noBrowser) OpenDashboard();
+                    bool signaled = false;
+                    try
+                    {
+                        EventWaitHandle ev;
+                        if (EventWaitHandle.TryOpenExisting("Global\\SecurityWatchShow", out ev)) { ev.Set(); ev.Dispose(); signaled = true; }
+                    }
+                    catch { }
+                    if (!signaled)
+                    {
+                        MessageBox.Show("Security Watch가 이 PC에서 이미 실행 중입니다.\n작업 표시줄 오른쪽 트레이의 Security Watch 아이콘을 확인하세요.",
+                            "Security Watch", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                     return;
                 }
 
@@ -149,6 +176,29 @@ namespace SecurityWatchLauncher
 
                 _iconOn = CreateStatusIcon(Color.FromArgb(46, 204, 113));
                 _iconOff = CreateStatusIcon(Color.FromArgb(231, 76, 60));
+                _iconAlert = CreateAlertIcon();
+
+                // 두 번째로 실행하면 이 신호를 받아 대시보드를 앞으로 띄움
+                try
+                {
+                    _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "Global\\SecurityWatchShow");
+                    var sig = _showSignal;
+                    var t = new Thread(() =>
+                    {
+                        while (!_exiting)
+                        {
+                            try { if (!sig.WaitOne()) break; } catch { break; }
+                            if (_exiting) break;
+                            RunOnUi(() =>
+                            {
+                                OpenDashboard();
+                                if (_notify != null) _notify.ShowBalloonTip(3000, "Security Watch", "이미 실행 중입니다. 열려 있는 대시보드를 앞으로 띄웠습니다.", ToolTipIcon.Info);
+                            });
+                        }
+                    }) { IsBackground = true };
+                    t.Start();
+                }
+                catch { }
 
                 _notify = new NotifyIcon
                 {
@@ -162,6 +212,7 @@ namespace SecurityWatchLauncher
                 menu.Items.Add(_statusItem);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("대시보드 열기", null, (s, e) => OpenDashboard());
+                menu.Items.Add("확인 안 한 알림 보기", null, (s, e) => ShowAlertWindow(true));
                 menu.Items.Add("폴더 열기", null, (s, e) => OpenFolder());
                 menu.Items.Add("알림 테스트", null, (s, e) => ShowTestAlert());
                 menu.Items.Add("서버 재시작", null, (s, e) => RestartServerAsync());
@@ -170,6 +221,8 @@ namespace SecurityWatchLauncher
 
                 _notify.ContextMenuStrip = menu;
                 _notify.DoubleClick += (s, e) => OpenDashboard();
+                // 확인 안 한 알림이 있으면 아이콘을 한 번 눌러도 알림 창을 띄움
+                _notify.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left && _pendingAlerts.Count > 0) ShowAlertWindow(true); };
                 _notify.BalloonTipClicked += (s, e) => OpenDashboard();
 
                 _timer = new System.Windows.Forms.Timer { Interval = 5000 };
@@ -192,7 +245,8 @@ namespace SecurityWatchLauncher
                         if (ready)
                         {
                             if (!noBrowser) OpenDashboard();
-                            _notify.ShowBalloonTip(3000, "Security Watch", "백그라운드에서 구동 중입니다. 신규 보안공지가 감지되면 Windows 알림으로 알려드립니다.", ToolTipIcon.Info);
+                            _notify.ShowBalloonTip(3000, "Security Watch", "백그라운드에서 구동 중입니다. 신규 보안공지가 감지되면 확인할 때까지 알림 창으로 알려드립니다.", ToolTipIcon.Info);
+                            if (_pendingAlerts.Count > 0) ShowAlertWindow(false);
                             CheckNewAlertsAsync();
                         }
                     });
@@ -566,6 +620,8 @@ namespace SecurityWatchLauncher
             if (_exiting || _restarting) return;
             int tick = Interlocked.Increment(ref _tickCount);
             if (tick % 12 == 0) CheckNewAlertsAsync();
+            // 알림 창을 확인 없이 닫았으면 30분 뒤 다시 띄움
+            if (_pendingAlerts.Count > 0 && DateTime.Now >= _remindAt && (_alertForm == null || !_alertForm.Visible)) ShowAlertWindow(false);
             if (Interlocked.CompareExchange(ref _checking, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -614,12 +670,7 @@ namespace SecurityWatchLauncher
         private static void ShowTestAlert()
         {
             if (_notify == null) return;
-            _notify.ShowBalloonTip(
-                6000,
-                "[Security Watch] 신규 보안공지 (높음)",
-                "Windows Server — [테스트] Microsoft 정기 보안 업데이트 권고 (클릭하여 대시보드 열기)",
-                ToolTipIcon.Warning
-            );
+            AddAlerts(new List<string[]> { new[] { "test:" + DateTime.Now.Ticks, "높음", "Windows Server", "[테스트] Microsoft 정기 보안 업데이트 권고" } });
         }
 
         private static void CheckNewAlertsAsync()
@@ -666,31 +717,7 @@ namespace SecurityWatchLauncher
                     if (dirtySeen) SaveSeenPostIds();
                     if (fresh.Count == 0) return;
 
-                    var first = fresh[0];
-                    string sev = first[1];
-                    string techs = first[2];
-                    string title = first[3];
-                    bool isUrgent = false;
-                    foreach (var row in fresh)
-                    {
-                        if (row[1] == "긴급" || row[1] == "높음") { isUrgent = true; break; }
-                    }
-
-                    // due: 로 시작하는 줄은 조치 기한이 지난 항목 알림
-                    bool allDue = fresh.TrueForAll(r => r[0].StartsWith("due:"));
-                    string kindLabel = allDue ? "조치 기한 지남" : "신규 보안공지";
-                    string tipTitle = fresh.Count == 1
-                        ? "[Security Watch] " + kindLabel + (string.IsNullOrEmpty(sev) ? "" : " (" + sev + ")")
-                        : "[Security Watch] " + kindLabel + " " + fresh.Count + "건";
-                    string tipText = (string.IsNullOrEmpty(techs) ? "" : techs + " — ") + title
-                        + (fresh.Count > 1 ? " 외 " + (fresh.Count - 1) + "건" : "");
-                    if (tipText.Length > 240) tipText = tipText.Substring(0, 237) + "...";
-
-                    RunOnUi(() =>
-                    {
-                        if (_exiting || _notify == null) return;
-                        _notify.ShowBalloonTip(7000, tipTitle, tipText, isUrgent ? ToolTipIcon.Warning : ToolTipIcon.Info);
-                    });
+                    RunOnUi(() => AddAlerts(fresh));
                 }
                 catch { }
                 finally
@@ -705,8 +732,9 @@ namespace SecurityWatchLauncher
             if (_exiting || _notify == null) return;
             if (ok)
             {
-                _notify.Icon = _iconOn;
-                _notify.Text = "Security Watch: 구동 중";
+                bool hasAlert = _pendingAlerts.Count > 0;
+                _notify.Icon = hasAlert ? _iconAlert : _iconOn;
+                _notify.Text = hasAlert ? "Security Watch: 확인 안 한 알림 " + _pendingAlerts.Count + "건" : "Security Watch: 구동 중";
                 _statusItem.Text = "상태: 구동 중 (" + _url + ")";
             }
             else
@@ -723,8 +751,53 @@ namespace SecurityWatchLauncher
             _lastState = ok;
         }
 
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        // 이미 열려 있는 대시보드 창(Edge 앱 창, 제목 'Security Watch') 찾기
+        private static IntPtr FindDashboardWindow()
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((h, l) =>
+            {
+                if (!IsWindowVisible(h)) return true;
+                var cls = new StringBuilder(64);
+                GetClassName(h, cls, cls.Capacity);
+                if (cls.ToString() != "Chrome_WidgetWin_1") return true;
+                var title = new StringBuilder(256);
+                GetWindowText(h, title, title.Capacity);
+                if (title.ToString() != "Security Watch") return true;
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                try { if (!Process.GetProcessById((int)pid).ProcessName.Equals("msedge", StringComparison.OrdinalIgnoreCase)) return true; }
+                catch { return true; }
+                found = h;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
         private static void OpenDashboard()
         {
+            // 대시보드 창은 하나만: 이미 열려 있으면 앞으로 가져오기
+            try
+            {
+                IntPtr h = FindDashboardWindow();
+                if (h != IntPtr.Zero)
+                {
+                    if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+                    SetForegroundWindow(h);
+                    return;
+                }
+            }
+            catch { }
             try
             {
                 Process.Start(new ProcessStartInfo("msedge", "--app=" + _url) { UseShellExecute = true });
@@ -769,6 +842,161 @@ namespace SecurityWatchLauncher
             }
         }
 
+        // 확인 안 한 알림: 아이콘 오른쪽 위에 빨간 동그라미와 느낌표
+        private static Icon CreateAlertIcon()
+        {
+            Bitmap baseBmp = null;
+            try
+            {
+                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ico"))
+                {
+                    if (stream != null) using (var ico = new Icon(stream, 32, 32)) baseBmp = ico.ToBitmap();
+                }
+            }
+            catch { baseBmp = null; }
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                if (baseBmp != null) { g.DrawImage(baseBmp, 0, 0, 32, 32); baseBmp.Dispose(); }
+                else using (var bg = new SolidBrush(Color.FromArgb(37, 99, 235))) g.FillEllipse(bg, 1, 1, 30, 30);
+                using (var ring = new SolidBrush(Color.White)) g.FillEllipse(ring, 13, 0, 19, 19);
+                using (var fg = new SolidBrush(Color.FromArgb(220, 38, 38))) g.FillEllipse(fg, 15, 2, 15, 15);
+                using (var w = new SolidBrush(Color.White))
+                {
+                    g.FillRectangle(w, 21, 4, 3, 7);
+                    g.FillRectangle(w, 21, 12, 3, 3);
+                }
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        private static void LoadPendingAlerts()
+        {
+            try
+            {
+                if (!File.Exists(_pendingFilePath)) return;
+                foreach (var line in File.ReadAllLines(_pendingFilePath, Encoding.UTF8))
+                {
+                    var cols = line.Split('\t');
+                    if (cols.Length >= 4 && cols[0].Trim().Length > 0) _pendingAlerts.Add(cols);
+                }
+            }
+            catch { }
+        }
+
+        private static void SavePendingAlerts()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_pendingFilePath));
+                var lines = new List<string>();
+                foreach (var a in _pendingAlerts) if (!a[0].StartsWith("test:")) lines.Add(string.Join("\t", a));
+                if (lines.Count == 0) { if (File.Exists(_pendingFilePath)) File.Delete(_pendingFilePath); }
+                else File.WriteAllLines(_pendingFilePath, lines, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        // UI 스레드에서 호출
+        private static void AddAlerts(List<string[]> rows)
+        {
+            if (_exiting) return;
+            var have = new HashSet<string>();
+            foreach (var a in _pendingAlerts) have.Add(a[0]);
+            bool added = false;
+            foreach (var r in rows) if (have.Add(r[0])) { _pendingAlerts.Add(r); added = true; }
+            if (!added) return;
+            SavePendingAlerts();
+            try { System.Media.SystemSounds.Exclamation.Play(); } catch { }
+            ShowAlertWindow(false);
+        }
+
+        private static string AlertLine(string[] r)
+        {
+            string kind = r[0].StartsWith("due:") ? "조치 기한 지남" : "신규 보안공지";
+            string sev = string.IsNullOrEmpty(r[1]) ? "" : "[" + r[1] + "] ";
+            string techs = string.IsNullOrEmpty(r[2]) ? "" : r[2] + " — ";
+            return sev + kind + " · " + techs + r[3];
+        }
+
+        // 알림 창은 하나만: 이미 떠 있으면 내용만 새로 고치고 앞으로
+        private static void ShowAlertWindow(bool userAsked)
+        {
+            if (_exiting) return;
+            if (_pendingAlerts.Count == 0)
+            {
+                if (userAsked && _notify != null) _notify.ShowBalloonTip(3000, "Security Watch", "확인하지 않은 알림이 없습니다.", ToolTipIcon.Info);
+                return;
+            }
+            if (_alertForm == null || _alertForm.IsDisposed) BuildAlertForm();
+            _alertList.BeginUpdate();
+            _alertList.Items.Clear();
+            foreach (var a in _pendingAlerts) _alertList.Items.Add(AlertLine(a));
+            _alertList.EndUpdate();
+            bool urgent = _pendingAlerts.Exists(a => a[1] == "긴급" || a[1] == "높음");
+            _alertHeader.Text = "확인하지 않은 알림 " + _pendingAlerts.Count + "건" + (urgent ? " (긴급·높음 포함)" : "");
+            _alertHeader.ForeColor = urgent ? Color.FromArgb(185, 28, 28) : Color.FromArgb(30, 41, 59);
+            _remindAt = DateTime.MaxValue;
+            if (!_alertForm.Visible) _alertForm.Show();
+            if (_alertForm.WindowState == FormWindowState.Minimized) _alertForm.WindowState = FormWindowState.Normal;
+            _alertForm.TopMost = true;
+            _alertForm.Activate();
+            ApplyHealthState(_lastState ?? true, announceChange: false);
+        }
+
+        private static void ConfirmAlerts()
+        {
+            _pendingAlerts.Clear();
+            SavePendingAlerts();
+            _remindAt = DateTime.MaxValue;
+            if (_alertForm != null && !_alertForm.IsDisposed) _alertForm.Hide();
+            ApplyHealthState(_lastState ?? true, announceChange: false);
+        }
+
+        private static void BuildAlertForm()
+        {
+            var font = new Font("Malgun Gothic", 10f);
+            var f = new Form
+            {
+                Text = "Security Watch 알림",
+                StartPosition = FormStartPosition.CenterScreen,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = true,
+                ShowInTaskbar = true,
+                TopMost = true,
+                ClientSize = new Size(560, 330),
+                Font = font,
+                Icon = _iconAlert
+            };
+            _alertHeader = new Label { AutoSize = false, Location = new Point(16, 14), Size = new Size(528, 26), Font = new Font("Malgun Gothic", 12f, FontStyle.Bold) };
+            var hint = new Label
+            {
+                AutoSize = false, Location = new Point(16, 42), Size = new Size(528, 20), ForeColor = Color.FromArgb(100, 116, 139),
+                Text = "'확인'을 누를 때까지 이 창이 남습니다. 그냥 닫으면 " + RemindMinutes + "분 뒤 다시 알려 드립니다."
+            };
+            _alertList = new ListBox { Location = new Point(16, 68), Size = new Size(528, 200), HorizontalScrollbar = true, IntegralHeight = false };
+            _alertList.DoubleClick += (s, e) => OpenDashboard();
+            var open = new Button { Text = "대시보드 열기", Location = new Point(206, 282), Size = new Size(120, 34) };
+            var later = new Button { Text = RemindMinutes + "분 뒤 다시", Location = new Point(334, 282), Size = new Size(100, 34) };
+            var ok = new Button { Text = "확인", Location = new Point(442, 282), Size = new Size(102, 34) };
+            open.Click += (s, e) => { OpenDashboard(); ConfirmAlerts(); };
+            later.Click += (s, e) => f.Close();
+            ok.Click += (s, e) => ConfirmAlerts();
+            f.AcceptButton = ok;
+            f.Controls.AddRange(new Control[] { _alertHeader, hint, _alertList, open, later, ok });
+            // X나 '나중에'로 닫으면 숨겨 두었다가 30분 뒤 다시
+            f.FormClosing += (s, e) =>
+            {
+                if (_exiting || e.CloseReason == CloseReason.WindowsShutDown) return;
+                e.Cancel = true;
+                f.Hide();
+                if (_pendingAlerts.Count > 0) _remindAt = DateTime.Now.AddMinutes(RemindMinutes);
+            };
+            _alertForm = f;
+        }
+
         private static void Cleanup()
         {
             if (_exiting) return;
@@ -792,6 +1020,9 @@ namespace SecurityWatchLauncher
             catch { }
             try { if (_iconOn != null) _iconOn.Dispose(); } catch { }
             try { if (_iconOff != null) _iconOff.Dispose(); } catch { }
+            try { if (_iconAlert != null) _iconAlert.Dispose(); } catch { }
+            try { if (_alertForm != null && !_alertForm.IsDisposed) _alertForm.Dispose(); } catch { }
+            try { if (_showSignal != null) _showSignal.Set(); } catch { }
             try { if (_ui != null && !_ui.IsDisposed) _ui.Dispose(); } catch { }
         }
 
