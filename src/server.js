@@ -798,12 +798,12 @@ async function start() {
   const stopStatusFile = startStatusFile({
     keyDir: path.join(appHome, "data"),
     build: statusWorkbook,
-    // 데이터 · 시스템 목록 · 다른 사이트 보고 · 날짜(기한 지남 표시) 중 하나라도 바뀌면 새로 만듦
+    // 파일 모양(v2) · 데이터 · 시스템 목록 · 다른 사이트 보고 · 날짜(기한 지남 표시) 중 하나라도 바뀌면 새로 만듦
     keyFn: () => {
       const saved = getSavedRev();
       if (!saved) return "";
       const agents = crypto.createHash("sha1").update(JSON.stringify(getAgents())).digest("hex").slice(0, 10);
-      return [sharedMode ? saved : `${bootTag}.${saved}`, systemsRev(), agents, localDay()].join("|");
+      return ["v2", sharedMode ? saved : `${bootTag}.${saved}`, systemsRev(), agents, localDay()].join("|");
     }
   });
   const server = app.listen(port, host, () => {
