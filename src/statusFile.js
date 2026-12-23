@@ -1,5 +1,5 @@
 // 프로그램 폴더(공용 폴더 모드면 공용 폴더)에 엑셀 현황 파일을 자동으로 저장해 두고, 데이터가 바뀌면 새로 고침
-// - 가볍게: 15초마다 "바뀌었는지"만 보고, 바뀐 뒤 30초 동안 조용해지면 한 번만 만듦 (수집처럼 여러 번 바뀌는 동안은 기다림)
+// - 가볍게: 5초마다 "바뀌었는지"만 보고, 바뀐 뒤 10초 동안 조용해지면 한 번만 만듦 (수집처럼 여러 번 바뀌는 동안은 기다림)
 // - 여러 PC: 마지막으로 만든 데이터 번호를 data\status-xlsx.key에 적어 두어, 먼저 만든 PC가 있으면 다른 PC는 건너뜀
 // - 누군가 엑셀로 열어 두면 바꿔 쓸 수 없으니, 그동안은 건너뛰고 2분 뒤 다시 시도
 import fs from "node:fs";
@@ -7,8 +7,8 @@ import path from "node:path";
 import os from "node:os";
 import { appHome } from "./paths.js";
 
-const CHECK_MS = Number(process.env.STATUS_XLSX_CHECK_MS) || 15000;
-const QUIET_MS = Number(process.env.STATUS_XLSX_QUIET_MS) || 30000;
+const CHECK_MS = Number(process.env.STATUS_XLSX_CHECK_MS) || 5000;
+const QUIET_MS = Number(process.env.STATUS_XLSX_QUIET_MS) || 10000;
 const LOCKED_RETRY_MS = 120000;
 
 export const statusFilePath = () => {
