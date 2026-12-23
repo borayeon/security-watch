@@ -681,7 +681,7 @@ test("OS 기술: 괄호 안 플랫폼 표기만 같은 다른 회사 제품 행�
 test("엑셀 현황 파일: 올바른 ZIP, 시트 이름, 수식으로 실행되지 않는 글자", async () => {
   const { buildStatusWorkbook } = await import("../src/exportBook.js");
   const zlib = await import("node:zlib");
-  const systems = [{ id: "s1", name: "시스템A", techs: [{ id: "t1", name: "Nginx", currentVersion: "1.2.3", aliases: ["nginx"], needsUpdate: true, effectiveTarget: "1.2.4", issue: true,
+  const systems = [{ id: "s1", name: "시스템 & <A>", techs: [{ id: "t1", name: "Nginx", currentVersion: "1.2.3", aliases: ["nginx"], needsUpdate: true, effectiveTarget: "1.2.4", issue: true,
     posts: [{ id: "p1", title: "=HYPERLINK(\"x\") 공지", severity: "높음", severityScore: 8.1, status: "미확인", due: "2026-01-01", published_at: "2025-12-01", cves: ["CVE-2025-1"], link: "https://example.com/a", impact: { verdict: "vulnerable" } }],
     versionLog: [{ at: "2025-12-02T00:00:00Z", from: "1.2.2", to: "1.2.3", source: "manual" }], handled: [] }] }];
   const posts = [{ id: "p1", title: "공지 & <태그>", relevance: "matched", status: "미확인", matched_technologies: [{ name: "Nginx" }], cves: [], published_at: "2025-12-01" }];
@@ -697,12 +697,14 @@ test("엑셀 현황 파일: 올바른 ZIP, 시트 이름, 수식으로 실행되
     files[name] = zlib.inflateRawSync(buf.slice(loc + 30 + lnlen, loc + 30 + lnlen + csize)).toString();
     off += 46 + nlen;
   }
-  assert.match(files["xl/workbook.xml"], /name="안내"/);
-  assert.match(files["xl/workbook.xml"], /name="이슈 현황"/);
-  assert.match(files["xl/workbook.xml"], /name="공지 처리 기록"/);
-  const issue = files["xl/worksheets/sheet2.xml"];
+  assert.match(files["xl/workbook.xml"], /name="조치할 것"/);
+  assert.match(files["xl/workbook.xml"], /name="버전 대장"/);
+  assert.match(files["xl/workbook.xml"], /name="업데이트 기록"/);
+  assert.doesNotMatch(files["xl/workbook.xml"], /name="보안공지"/);
+  const issue = files["xl/worksheets/sheet1.xml"];
   assert.match(issue, /t="inlineStr"><is><t xml:space="preserve">=HYPERLINK\(&quot;x&quot;\) 공지/);
   assert.doesNotMatch(issue, /<f>/);
-  assert.match(files["xl/worksheets/sheet3.xml"], /공지 &amp; &lt;태그&gt;/);
-  assert.match(files["xl/worksheets/_rels/sheet2.xml.rels"], /https:\/\/example.com\/a/);
+  assert.match(files["xl/worksheets/sheet2.xml"], /시스템 &amp; &lt;A&gt;/);
+  assert.match(files["xl/worksheets/sheet3.xml"], /1\.2\.2/);
+  assert.match(files["xl/worksheets/_rels/sheet1.xml.rels"], /https:\/\/example.com\/a/);
 });
