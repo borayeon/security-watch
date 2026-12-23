@@ -7,6 +7,7 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const appVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
 const buildDir = path.join(root, "build");
 const distDir = path.join(root, "dist");
 
@@ -57,7 +58,8 @@ await build({
   },
   define: {
     "import.meta.url": "_importMetaUrl",
-    __SW_EDITION__: String(edition)
+    __SW_EDITION__: String(edition),
+    __SW_VERSION__: JSON.stringify(appVersion)
   },
   minifySyntax: true, // 단계 상수로 죽은 분기를 지워 해당 모듈 import 자체를 없앰
   logLevel: "info"
@@ -111,6 +113,13 @@ if (!fs.existsSync(csc)) {
 }
 const builtExe = path.join(eDir, file);
 const outExe = path.join(distDir, file);
+// 트레이에도 같은 버전 (exe 속성의 파일 버전에도 표시)
+const versionCs = path.join(eDir, "AppVersion.cs");
+fs.writeFileSync(versionCs, `[assembly: System.Reflection.AssemblyVersion("${appVersion}.0")]
+[assembly: System.Reflection.AssemblyFileVersion("${appVersion}.0")]
+[assembly: System.Reflection.AssemblyProduct("Security Watch")]
+namespace SecurityWatchLauncher { internal static class AppInfo { public const string Version = "${appVersion}"; } }
+`);
 execFileSync(csc, [
   "/nologo",
   "/optimize+",
@@ -121,7 +130,8 @@ execFileSync(csc, [
   `/resource:${path.join(root, "assets", "icon.ico")},app.ico`,
   "/r:System.Windows.Forms.dll",
   "/r:System.Drawing.dll",
-  path.join(root, "scripts", "TrayLauncher.cs")
+  path.join(root, "scripts", "TrayLauncher.cs"),
+  versionCs
 ], { stdio: "inherit" });
 
 try {

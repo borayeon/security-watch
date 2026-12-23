@@ -8,6 +8,12 @@ const built = typeof __SW_EDITION__ !== "undefined" ? __SW_EDITION__ : null;
 const n = built ?? Number(String(process.env.EDITION || "1").trim());
 export const EDITION = [1, 2, 3].includes(n) ? n : 1;
 export const BUILT_EDITION = built;
+// 프로그램 버전: exe는 빌드할 때 package.json의 version이 박힘, 소스로 실행하면 package.json에서 읽음
+import fs from "node:fs";
+import path from "node:path";
+import { codeRoot } from "./paths.js";
+export const APP_VERSION = typeof __SW_VERSION__ !== "undefined" ? __SW_VERSION__
+  : (() => { try { return JSON.parse(fs.readFileSync(path.join(codeRoot, "package.json"), "utf8")).version; } catch { return ""; } })();
 export const EDITION_NAME = { 1: "단독", 2: "사이트별", 3: "중앙 수집" }[EDITION];
 
 const on = (v) => ["on", "true", "1", "yes"].includes(String(v || "").trim().toLowerCase());

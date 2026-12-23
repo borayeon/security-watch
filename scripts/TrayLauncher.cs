@@ -207,7 +207,7 @@ namespace SecurityWatchLauncher
                 _notify = new NotifyIcon
                 {
                     Icon = _iconOff,
-                    Text = "Security Watch: 시작 중",
+                    Text = "Security Watch v" + AppInfo.Version + ": 시작 중",
                     Visible = true
                 };
 
@@ -616,7 +616,7 @@ namespace SecurityWatchLauncher
         {
             if (_restarting || _exiting) return;
             _restarting = true;
-            _notify.Text = "Security Watch: 재시작 중";
+            _notify.Text = "Security Watch v" + AppInfo.Version + ": 재시작 중";
             _statusItem.Text = "상태: 재시작 중";
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -756,13 +756,13 @@ namespace SecurityWatchLauncher
             {
                 bool hasAlert = _pendingAlerts.Count > 0;
                 _notify.Icon = hasAlert ? _iconAlert : _iconOn;
-                _notify.Text = hasAlert ? "Security Watch: 확인 안 한 알림 " + _pendingAlerts.Count + "건" : "Security Watch: 구동 중";
-                _statusItem.Text = "상태: 구동 중 (" + _url + ")";
+                _notify.Text = "Security Watch v" + AppInfo.Version + (hasAlert ? ": 확인 안 한 알림 " + _pendingAlerts.Count + "건" : ": 구동 중");
+                _statusItem.Text = "상태: 구동 중 (v" + AppInfo.Version + " · " + _url + ")";
             }
             else
             {
                 _notify.Icon = _iconOff;
-                _notify.Text = "Security Watch: 중지됨";
+                _notify.Text = "Security Watch v" + AppInfo.Version + ": 중지됨";
                 _statusItem.Text = "상태: 중지됨";
             }
 

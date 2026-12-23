@@ -2703,6 +2703,7 @@ async function health() {
   try {
     const h = await api("/api/health");
     applyEdition(h);
+    if (h.version) $("appVersion").textContent = "v" + h.version;
     $("health").textContent = h.collecting ? "수집 중" : (h.enriching ? "● CVSS 조회 중" : "● 수집 서비스 정상");
     $("health").classList.add("ok");
     renderLastCollect(h);

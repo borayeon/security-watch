@@ -18,7 +18,7 @@ import { buildStatusWorkbook } from "./exportBook.js";
 import { startStatusFile, statusFileInfo } from "./statusFile.js";
 import { sendDueDigest, sendTestMail } from "./notifier.js";
 import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agents.js";
-import { EDITION, EDITION_NAME, features } from "./edition.js";
+import { EDITION, EDITION_NAME, APP_VERSION, features } from "./edition.js";
 import { getSettings, mailPublic, saveMail, isMailSender, sharedSettingsInfo } from "./settings.js";
 import { sharedMode, actor, pcId, withLock } from "./shared.js";
 import { sendAlert } from "./notifier.js";
@@ -443,6 +443,7 @@ function nextCollectAt(now = new Date()) {
   return d.toISOString();
 }
 app.get("/api/health", (_req, res) => res.json({
+  version: APP_VERSION,
   edition: EDITION,
   editionName: EDITION_NAME,
   features,
@@ -807,7 +808,7 @@ async function start() {
     }
   });
   const server = app.listen(port, host, () => {
-    console.log(`Security Watch: http://${host}:${port}`);
+    console.log(`Security Watch v${APP_VERSION}: http://${host}:${port}`);
     if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
       console.warn(`[보안] 대시보드가 ${host}에 열려 있습니다. 대시보드에는 로그인이 없으므로 ALLOWED_HOSTS에 넣은 주소로 접속하는 사람은 누구나 설정을 바꿀 수 있습니다. 다른 서버의 보고만 받으려면 HOST=127.0.0.1로 두고 3단계 보고 전용 포트(AGENT_PORT)를 쓰세요.`);
     }
