@@ -63,7 +63,9 @@ await build({
     "import.meta.url": "_importMetaUrl",
     __SW_EDITION__: String(edition),
     __SW_VERSION__: JSON.stringify(appVersion),
-    __SW_BUILD__: JSON.stringify(buildTime)
+    __SW_BUILD__: JSON.stringify(buildTime),
+    // 프로그램 자신 점검용: exe에 묶인 라이브러리 버전
+    __SW_DEPS__: JSON.stringify(Object.fromEntries(["express", "nodemailer"].map(n => [n, JSON.parse(fs.readFileSync(path.join(root, "node_modules", n, "package.json"), "utf8")).version])))
   },
   minifySyntax: true, // 단계 상수로 죽은 분기를 지워 해당 모듈 import 자체를 없앰
   logLevel: "info"

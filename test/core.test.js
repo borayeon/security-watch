@@ -272,22 +272,37 @@ test("systems: 시스템별 공지 처리와 업데이트 완료 되돌리기", 
   assert.deepEqual(getSystems()[0].techs[0].acks, {});
 });
 
-test("systems: syncSelfRuntime은 sys-self의 Node.js·SQLite 실행 버전을 자동 반영", async () => {
-  const { syncSelfRuntime } = await import("../src/systems.js");
-  saveSystems([{
-    id: "sys-self",
-    name: "Security Watch (현재 실행 환경)",
-    techs: [
-      { id: "t-self-node", name: "Node.js", aliases: ["node"], currentVersion: "" },
-      { id: "t-self-sqlite", name: "SQLite", aliases: ["sqlite3"], currentVersion: "" }
-    ]
-  }]);
-  assert.equal(syncSelfRuntime({ nodeVersion: "25.2.1", sqliteVersion: "3.49.1" }), true);
-  const techs = getSystems()[0].techs;
-  assert.equal(techs[0].currentVersion, "25.2.1");
-  assert.equal(techs[1].currentVersion, "3.49.1");
-  // 이미 같으면 다시 쓰지 않음
-  assert.equal(syncSelfRuntime({ nodeVersion: "25.2.1", sqliteVersion: "3.49.1" }), false);
+test("self: 예전 sys-self는 목록에서 빠지고, 버전 기록과 사용자가 넣은 기술은 남음", async () => {
+  const { withoutSelf, getDeletedHistory, replaceSystems } = await import("../src/systems.js");
+  const node = { id: "t-self-node", name: "Node.js", currentVersion: "24.1.0", versionLog: [{ at: "2026-01-01T00:00:00Z", from: "", to: "24.1.0", source: "manual" }] };
+  const mine = { id: "t-mine", name: "PostgreSQL", currentVersion: "17.1" };
+  assert.deepEqual(withoutSelf([{ id: "sys-self", name: "x", techs: [node, mine, { id: "t-self-sqlite", name: "MariaDB" }] }])[0].techs.map(t => t.name), ["PostgreSQL", "MariaDB"]);
+  const other = { id: "s-1", name: "서버", techs: [mine] };
+  replaceSystems([{ id: "sys-self", name: "Security Watch (현재 실행 환경)", techs: [node] }, other]);
+  assert.deepEqual(getSystems().map(s => s.id), ["s-1"]);
+  saveSystems(getSystems());
+  assert.ok(!fs.readFileSync(process.env.SYSTEMS_FILE, "utf8").includes("sys-self"));
+  assert.equal(getDeletedHistory().filter(d => d.tech === "Node.js" && d.versionLog[0].to === "24.1.0").length, 1);
+});
+
+test("self: 든 부품의 영향 여부와 할 일(새 버전 받기 / 준비 중 / 확인 못 함)", async () => {
+  const { checkParts, selfParts, selfState, refreshLatest, selfAlertRow } = await import("../src/self.js");
+  assert.deepEqual(selfParts().map(p => p.name), ["Node.js", "OpenSSL", "SQLite", "Express", "Nodemailer"]);
+  const post = { id: "p", title: "Node.js 제품 보안 업데이트 권고", content: "", extracted_versions: [{ product: "Node.js", affected: "23.0.0 이상 24.24.0 미만", fixed: "24.24.0 이상" }] };
+  const run = (v) => checkParts([{ name: "Node.js", aliases: ["node"], currentVersion: v }], [post])[0].notices.length;
+  assert.equal(run("24.20.0"), 1);
+  assert.equal(run("24.24.0"), 0);
+  assert.equal(selfState(false, { ok: false }, "1.0.1"), "ok");
+  assert.equal(selfState(true, { ok: false }, "1.0.1"), "unknown");
+  assert.equal(selfState(true, { ok: true, version: "1.0.1" }, "1.0.1"), "waiting");
+  assert.equal(selfState(true, { ok: true, version: "1.0.0" }, "1.0.1"), "waiting");
+  assert.equal(selfState(true, { ok: true, version: "1.0.10" }, "1.0.9"), "update");
+  let calls = 0;
+  const f = async () => { calls++; return { ok: true, json: async () => ({ tag_name: "v9.9.9" }) }; };
+  await refreshLatest(f); await refreshLatest(f);
+  assert.equal(calls, 1);
+  assert.equal(selfAlertRow({ state: "waiting" }), null);
+  assert.equal(selfAlertRow({ state: "update", latest: "9.9.9", severity: "high", count: 2 }).id, "self:9.9.9");
 });
 
 test("summary: 이슈 시스템·업데이트 필요·긴급·미처리 공지 수식과 불변식 검증", async () => {

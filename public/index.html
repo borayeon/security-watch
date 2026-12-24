@@ -38,10 +38,9 @@
 
     <div class="side-foot">
       <div class="side-btns">
-        <button id="help" class="ghost light" data-tip="사용 방법 안내를 다시 봅니다.">? 사용 안내</button>
+        <button id="help" class="ghost light">사용 안내<span id="clDot" class="cl-dot" hidden>NEW</span></button>
         <button id="openExtras" class="ghost light" data-tip="필요한 사람만 켜서 쓰는 기능입니다.">추가 기능</button>
         <button id="openMail" class="ghost light" data-tip="관련 공지 알림을 받을 메일을 설정합니다.">메일 설정</button>
-        <button id="openChangelog" class="ghost light" data-tip="언제 무엇이 바뀌었는지 패치노트를 봅니다.">패치노트<span id="clDot" class="cl-dot" hidden>NEW</span></button>
       </div>
       <span id="editionPill" class="edition-pill">1단계 · 단독</span>
       <span id="sharedPill" class="edition-pill shared-pill" hidden>공용 폴더</span>
@@ -61,22 +60,8 @@
 
       <div id="hero" class="hero"></div>
       <div id="today" class="card today" hidden></div>
-      <div id="guide" class="guide">
-        <div>
-          <strong>처음 사용하시나요?</strong>
-          <ol>
-            <li>왼쪽 <a href="#systems" data-goto="systems">시스템 관리</a>에서 시스템을 만들고 <b>기술 이름과 현재 버전만</b> 등록 (CSV로 한 번에 등록 가능)</li>
-            <li>이 화면에서 심각도 순으로 정리된 조치 항목 확인 (업데이트할 버전은 KISA 공지에서 자동 계산)</li>
-            <li>업데이트를 마치면 <b>업데이트 완료</b>를 눌러 버전 갱신</li>
-            <li id="guideReport" hidden>보고가 필요하면 <b>보고서</b>에서 PDF·Word로 받거나 메일 본문 복사</li>
-          </ol>
-          <button type="button" class="ghost small bordered sec-link" data-open-sec>🔒 사용 전 보안 주의사항 보기</button>
-        </div>
-        <button id="guideClose" class="ghost">닫기 ×</button>
-      </div>
-
-
       <div id="newAlertBox" class="new-box" hidden></div>
+      <div id="selfNote" class="self-note" hidden></div>
 
       <div id="issues"></div>
     </section>
@@ -221,11 +206,12 @@
         </div>
       </div>
       <div id="systems"></div>
+      <button type="button" id="selfRow" class="self-row" data-open-self hidden></button>
     </section>
     <!-- 추가 기능: SSL 인증서 -->
     <section id="tab-certs" class="tab" hidden>
       <div class="page-head">
-        <div><h2>SSL 인증서 만료일</h2><p>주소만 넣으면 인증서 만료일을 읽어 옵니다. 매일 오전 9시 10분에 다시 확인하고, 만료 30일·7일·1일 전과 만료된 날에 알림 창으로 알려 드립니다.</p></div>
+        <div><h2>SSL 인증서 만료일</h2><p>주소만 넣으세요. 매일 확인해 만료 30일, 7일, 1일 전과 당일에 알려 드립니다.</p></div>
         <div class="btns">
           <button id="certCheck" class="secondary" data-tip="등록한 모든 주소의 인증서를 지금 다시 읽어 옵니다.">↻ 지금 확인</button>
         </div>
@@ -236,34 +222,30 @@
         <button type="submit" class="done">+ 추가</button>
       </form>
       <div id="certList" class="card ledger-wrap"></div>
-      <p class="muted small-note">인증서 목록은 데이터를 함께 쓰는 사람과 같이 보지만, 화면과 알림은 이 기능을 켠 PC에만 나옵니다. 사내 인증서·자체 서명 인증서도 만료일은 읽습니다.</p>
+      <p class="muted small-note">이 기능을 켠 PC에만 보이고 알립니다. 사내 인증서도 확인할 수 있습니다.</p>
     </section>
   </main>
 </div>
 
   <dialog id="doneModal" class="modal">
     <form method="dialog" id="doneForm">
-      <h3>업데이트 완료 처리</h3>
+      <h3>업데이트를 마쳤나요?</h3>
       <p id="doneInfo"></p>
       <div id="donePlan" class="done-plan"></div>
-      <label class="cfg-lbl" for="doneDate">조치 일자 (기본: 오늘)</label>
+      <label class="cfg-lbl" for="doneDate">업데이트한 날</label>
       <input type="date" id="doneDate" required>
       <div class="modal-btns">
-        <button type="button" id="doneCancel" class="ghost">취소</button>
-        <button type="submit" class="done">완료 처리</button>
+        <button type="button" id="doneCancel" class="ghost bordered">취소</button>
+        <button type="submit" class="done" autofocus>완료 처리</button>
       </div>
     </form>
   </dialog>
   <dialog id="importModal" class="modal wide">
     <div class="modal-head">
-      <h3>텍스트 / GPT 결과로 시스템·기술 일괄 등록</h3>
-      <button type="button" id="importClose" class="ghost small">닫기 ×</button>
+      <h3 tabindex="-1" autofocus>글을 붙여넣어 한 번에 등록</h3>
+      <button type="button" id="importClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="muted">시스템 설명, 서버 구성, package.json 요약 또는 GPT 답변을 붙여넣으면 기술명·버전·KISA 검색 키워드를 자동으로 채웁니다.</p>
-    <div class="imp-bar">
-      <button type="button" id="copyGptAsk" class="secondary small" data-tip="GPT에게 시스템 기술 스택을 정리해 달라고 물어볼 때 쓰는 질문 양식을 복사합니다.">GPT 질의 프롬프트 복사</button>
-      <span class="muted">← GPT에 시스템 설명과 함께 붙여넣고, 나온 답변을 아래에 넣으세요. (일반 줄글·표·목록도 자동 인식)</span>
-    </div>
+    <p class="muted">서버 구성이나 GPT 답변을 붙여넣으면 기술과 버전을 골라 담습니다.</p>
     <textarea id="importText" rows="7" placeholder="예시:
 시스템: AI 게이트웨이 서버
 - Ubuntu Linux 22.04
@@ -280,16 +262,18 @@
     </div>
     <div id="importPreview"></div>
     <div class="modal-btns">
+      <button type="button" id="copyGptAsk" class="ghost bordered" data-tip="시스템 설명과 함께 GPT에 붙여넣고, 나온 답변을 위 칸에 넣으세요.">GPT용 질문 복사</button>
+      <span class="spacer"></span>
       <button type="button" id="importCancel" class="ghost">취소</button>
       <button type="button" id="applyImport" class="done" disabled>시스템에 적용</button>
     </div>
   </dialog>
   <dialog id="verModal" class="modal wide">
     <div class="modal-head">
-      <h3>버전 자동 수집 · <span id="verSysName"></span></h3>
-      <button type="button" id="verClose" class="ghost small">닫기 ×</button>
+      <h3 tabindex="-1" autofocus>버전 자동 수집 · <span id="verSysName"></span></h3>
+      <button type="button" id="verClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="muted">① 스크립트를 복사해 이 시스템(서버)에서 실행 → ② 출력된 <code>SW|</code> 줄을 아래에 붙여넣기 → ③ 바뀐 버전을 확인하고 적용. 버전은 KISA 공지와 같은 형식으로 자동 변환됩니다.</p>
+    <ol class="mini-steps"><li>스크립트를 복사해 그 서버에서 실행</li><li>나온 결과를 아래에 붙여넣기</li><li>바뀐 버전을 확인하고 적용</li></ol>
     <div class="ver-tabs" role="tablist">
       <button type="button" class="ver-tab" data-ver-kind="ps">Windows (PowerShell)</button>
       <button type="button" class="ver-tab" data-ver-kind="sh">Linux · macOS (Bash)</button>
@@ -308,11 +292,11 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
   </dialog>
   <dialog id="agentModal" class="modal wide">
     <div class="modal-head">
-      <h3>다른 서버 보고 받기 · <span id="agentSysName"></span></h3>
-      <button type="button" id="agentClose" class="ghost small">닫기 ×</button>
+      <h3 tabindex="-1" autofocus>다른 서버 보고 받기 · <span id="agentSysName"></span></h3>
+      <button type="button" id="agentClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="muted">이 서버에 작은 보고 스크립트를 한 번 설치하면, 매일 09:00에 현재 버전을 Security Watch로 보내 버전 대장이 늘 최신으로 유지됩니다. 바뀐 버전은 이력에 <b>자동 보고</b>로 남습니다.</p>
-    <label class="cfg-lbl" for="agentUrl">보고할 서버에서 접속할 이 PC의 주소 (보고 전용 포트)</label>
+    <p class="muted">스크립트를 한 번 설치하면 매일 오전 9시에 현재 버전을 보내 옵니다.</p>
+    <label class="cfg-lbl" for="agentUrl">이 PC의 주소 (보고 전용 포트)</label>
     <input id="agentUrl" spellcheck="false" placeholder="http://192.168.0.10:3080">
     <div id="agentHostWarn" class="agent-warn" hidden></div>
     <div class="ver-tabs" role="tablist">
@@ -321,6 +305,7 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <span class="spacer"></span>
       <button type="button" id="agentCopy" class="secondary small">설치 스크립트 복사</button>
     </div>
+    <p class="muted">스크립트에는 이 서버의 토큰이 들어 있습니다. 메신저나 메일로 보내지 말고 사내망에서만 쓰세요.</p>
     <textarea id="agentScript" rows="9" readonly spellcheck="false"></textarea>
     <div id="agentStatus" class="agent-status"></div>
     <div class="modal-btns">
@@ -335,71 +320,103 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
     <ul id="palList" role="listbox"></ul>
     <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span></div>
   </dialog>
-  <dialog id="secModal" class="modal wide sec-modal">
-    <div class="modal-head">
-      <h3>🔒 사용 전 보안 주의사항</h3>
-    </div>
-    <p>Security Watch는 <b>사내 시스템의 약점 정보를 한곳에 모으는 프로그램</b>입니다. 아래 세 가지가 다른 사람에게 노출되지 않게 주의해 주세요.</p>
+  <dialog id="helpModal" class="modal sec-modal" aria-labelledby="helpTitle">
+    <div class="modal-head"><h3 id="helpTitle">세 단계면 됩니다</h3><button type="button" id="helpClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <p class="sec-lead">KISA 보안공지 중 우리 시스템에 해당하는 것만 골라 드립니다.</p>
     <ol class="sec-list">
-      <li><b>시스템 목록 · 버전 · 취약 공지 현황</b><br>공격자에게는 아직 막히지 않은 곳을 알려 주는 지도가 됩니다. 가장 민감한 정보입니다. 버전 대장 CSV, 보고서, 화면 캡처도 사내 보안 문서로 다뤄 주세요.</li>
-      <li><b>메일 설정</b><br>화면에서 입력한 비밀번호는 Windows 암호화(DPAPI)로 저장되어 이 PC의 이 Windows 계정에서만 풀 수 있습니다. 그래도 같은 계정으로 로그인한 사람은 메일을 보낼 수 있으니 알림 전용 계정이나 앱 비밀번호를 쓰세요. <code>.env</code>의 <code>SMTP_PASS</code>는 평문이니 쓰지 마세요.</li>
-      <li><b>수정 권한</b><br>대시보드에는 로그인이 없습니다. 이 PC에서 대시보드를 열 수 있는 사람은 누구나 버전이나 조치 상태를 바꿔 취약점을 '조치 완료'로 숨길 수 있습니다.</li>
+      <li><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6.5" rx="1.6"/><path d="M7.5 7.3h.01M20 13.5H5.6A1.6 1.6 0 0 0 4 15.1v3.3A1.6 1.6 0 0 0 5.6 20H12"/><path d="M17.5 15.5v5M15 18h5"/></svg></span><div><b>1. 시스템을 등록하세요</b><span>쓰는 기술 이름과 현재 버전만 적으면 됩니다.</span></div></li>
+      <li><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6.5h10M10 12h10M10 17.5h10"/><path d="M4 6.5l1.2 1.2L7.4 5.4M4 12l1.2 1.2 2.2-2.3M4.6 17.5h1.6"/></svg></span><div><b>2. 이슈 현황에서 할 일을 확인하세요</b><span>급한 것부터 보이고, 업데이트할 버전도 나옵니다.</span></div></li>
+      <li><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.3l2.6 2.6 4.9-5.2"/></svg></span><div><b>3. 업데이트했으면 완료를 누르세요</b><span>버전이 바뀌고 관련 공지도 함께 정리됩니다.</span></div></li>
     </ol>
-    <div class="sec-box">
-      <b>혼자 쓰는 PC가 아니라면</b>
+    <details class="sec-more" id="helpMore">
+      <summary>자세히</summary>
       <ul>
-        <li>여러 사람이 쓰는 PC나 원격 데스크톱 서버에는 설치하지 마세요. 같은 PC의 다른 사용자도 대시보드를 열 수 있습니다.</li>
-        <li>자리를 비울 때는 Windows 화면을 잠그세요.</li>
-        <li>프로그램 폴더(<code>data</code>, <code>config</code>, <code>logs</code>)는 다른 사용자가 열 수 없는 곳에 두세요.</li>
+        <li>결과는 참고용입니다. 업데이트하기 전에 공지 원문을 확인하세요.</li>
+        <li>창을 닫아도 트레이에서 5분마다 새 공지를 확인하고 알려 드립니다.</li>
+        <li>시스템이 많으면 <b>시스템 관리 → 더 보기</b>에서 CSV로 한 번에 등록하세요. 백업도 여기에 있습니다.</li>
+        <li>잘못 완료했으면 이슈 현황 아래 <b>최근 처리</b>에서 되돌릴 수 있습니다.</li>
+        <li><b>이름 확인 필요</b>가 나오면 회사 이름 말고 제품 이름까지 적어 주세요.</li>
+        <li><b>Ctrl+K</b>를 누르면 시스템, 공지, 기능을 바로 찾습니다.</li>
+        <li>보고서와 SSL 인증서 만료일은 왼쪽 아래 <b>추가 기능</b>에서 켭니다.</li>
       </ul>
+    </details>
+    <button type="button" id="helpOk" class="sec-ok" autofocus>시작하기</button>
+    <div class="help-links">
+      <button type="button" data-open-sec>보안 주의사항</button>
+      <button type="button" id="openChangelog">패치노트<span id="clDot2" class="cl-dot" hidden>NEW</span></button>
+      <a href="https://github.com/borayeon/security-watch/blob/main/docs/guide.md" target="_blank" rel="noopener">전체 안내</a>
     </div>
-    <div class="sec-box sec-shared" id="secShared">
-      <b>공용 폴더에 두고 팀원이 함께 쓸 때 (공용 폴더 모드)</b>
-      <ul>
-        <li>공유 폴더 권한은 <b>보안 담당 팀원에게만</b> 주세요. 폴더를 열 수 있는 사람은 시스템 목록·버전·취약 현황을 모두 볼 수 있고, 대시보드에는 로그인이 없어 누구나 상태를 바꿀 수 있습니다. "Everyone"·"Domain Users" 같은 넓은 그룹에는 주지 마세요.</li>
-        <li>누가 무엇을 바꿨는지는 Windows 계정 이름으로 남지만, 막아 주지는 않습니다.</li>
-        <li>메일 비밀번호는 공용 폴더가 아니라 <b>각자 PC</b>에만 암호화해 저장됩니다. 알림 메일은 <b>메일 설정</b>에서 지정한 한 PC만 보냅니다.</li>
-        <li>각자 PC의 대시보드는 그 PC 안(127.0.0.1)에서만 열립니다. 공용 폴더라고 <code>HOST</code>를 바꾸지 마세요.</li>
-      </ul>
-    </div>
-    <div class="sec-editions">
-      <div class="sec-ed" data-sec-ed="1"><b>1단계 · 단독</b><p>대시보드는 이 PC 안(127.0.0.1)에서만 열립니다. <code>.env</code>의 <code>HOST</code>를 바꿔 밖으로 열지 마세요. 로그인이 없어 같은 네트워크의 누구나 접속할 수 있게 됩니다.</p></div>
-      <div class="sec-ed" data-sec-ed="2"><b>2단계 · 사이트별</b><p>1단계 주의사항에 더해, 매일 이 PC에서 버전 확인 명령을 실행합니다. 네트워크로는 아무것도 받지 않습니다. 버전이 낮아지거나 메이저 버전이 바뀐 결과는 자동 반영하지 않고 <b>버전 변경 확인</b>으로 보류하니 직접 확인해 주세요.</p></div>
-      <div class="sec-ed" data-sec-ed="3"><b>3단계 · 중앙 수집</b><p>다른 서버의 보고를 받으려고 <b>보고 전용 포트</b>가 열립니다. 여러 서버의 정보가 모이므로 가장 주의해야 합니다.</p>
-        <ul>
-          <li>이 프로그램만 돌리는 전용 PC를 권장합니다.</li>
-          <li><code>.env</code>의 <code>AGENT_ALLOW_IPS</code>에 보고할 서버 IP만 넣고, 방화벽도 그 서버들에만 여세요.</li>
-          <li>보고는 HTTP 평문입니다. 사내망 안에서만 쓰세요.</li>
-          <li>설치 스크립트에는 그 서버 전용 토큰이 들어 있습니다. 메신저나 메일로 돌리지 말고, 유출이 의심되거나 서버를 바꾸면 <b>새 설치 스크립트 만들기</b>로 토큰을 바꾸세요.</li>
-          <li><b>버전 변경 확인</b>으로 보류된 보고는 그 서버에서 실제로 확인한 뒤 적용하세요. 토큰을 훔친 사람이 가짜 버전으로 취약점을 숨기려 할 수 있습니다.</li>
-        </ul></div>
-    </div>
-    <p class="muted small-note">이 안내는 왼쪽 아래 <b>? 사용 안내</b>에서 언제든 다시 볼 수 있습니다.</p>
+  </dialog>
+  <dialog id="selfModal" class="modal" aria-labelledby="selfTitle">
+    <div class="modal-head"><h3 id="selfTitle">Security Watch (이 프로그램)</h3><button type="button" class="modal-x" id="selfClose" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div id="selfBody"></div>
+  </dialog>
+  <dialog id="askModal" class="modal ask-modal" aria-labelledby="askTitle">
+    <h3 id="askTitle"></h3>
+    <p id="askBody"></p>
+    <input id="askInput" autocomplete="off" hidden>
     <div class="modal-btns">
-      <button type="button" id="secOk" class="done">확인했습니다</button>
+      <button type="button" id="askCancel" class="ghost bordered">취소</button>
+      <button type="button" id="askOk">확인</button>
     </div>
+  </dialog>
+  <dialog id="secModal" class="modal sec-modal" aria-labelledby="secTitle">
+    <h3 id="secTitle">시작하기 전에, 세 가지만 지켜 주세요</h3>
+    <p class="sec-lead">우리 회사 시스템의 약한 곳이 담기는 프로그램입니다.</p>
+    <ul class="sec-list">
+      <li data-sec="solo"><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M10 13.2l1.6 1.6 3-3"/></svg></span><div><b>폴더는 담당자만 열게 하세요</b><span>어느 시스템이 취약한지 모두 들어 있습니다.</span></div></li>
+      <li data-sec="shared"><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M10 13.2l1.6 1.6 3-3"/></svg></span><div><b>공용 폴더는 보안 담당자에게만 열어 주세요</b><span>Everyone처럼 모두가 들어가는 그룹에는 권한을 주지 마세요.</span></div></li>
+      <li><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/><path d="M10 10.2V9a2 2 0 0 1 4 0v1.2"/><rect x="9" y="10.2" width="6" height="3.8" rx=".8"/></svg></span><div><b>혼자 쓰는 PC에서 켜고, 자리를 비울 땐 화면을 잠그세요</b><span>로그인이 없어 이 PC를 쓰는 누구나 기록을 바꿀 수 있습니다.</span></div></li>
+      <li><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9.5 13l5 5M14.5 13l-5 5"/></svg></span><div><b>캡처와 내보낸 파일은 회사 밖으로 보내지 마세요</b><span>보고서, 엑셀, 백업 파일도 사내 보안 자료입니다.</span></div></li>
+      <li data-sec="hub"><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.6"/><path d="M7.5 7.3h.01M7.5 16.8h.01"/></svg></span><div><b>보고할 서버만 허용하세요</b><span>전용 PC에서 켜고, 허용 IP와 방화벽을 그 서버들로만 정하세요.</span></div></li>
+    </ul>
+    <details class="sec-more" id="secMore">
+      <summary>자세히</summary>
+      <ul>
+        <li>여러 사람이 쓰는 PC나 원격 데스크톱 서버에는 설치하지 마세요. 같은 PC의 다른 사용자도 화면을 열 수 있습니다.</li>
+        <li>화면은 이 PC에서만 열립니다. <code>.env</code>의 <code>HOST</code>를 바꾸면 같은 네트워크의 누구나 들어올 수 있으니 바꾸지 마세요.</li>
+        <li>메일 비밀번호는 암호화해 저장합니다. 그래도 같은 Windows 계정을 쓰는 사람은 메일을 보낼 수 있으니 알림 전용 계정을 쓰세요. <code>.env</code>의 <code>SMTP_PASS</code>는 암호화되지 않으니 쓰지 마세요.</li>
+        <li data-sec="shared">누가 바꿨는지는 Windows 계정 이름으로 남지만, 바꾸는 것을 막지는 않습니다.</li>
+        <li data-sec="shared">메일 비밀번호는 공용 폴더가 아니라 각자 PC에 저장됩니다. 알림 메일은 메일 설정에서 정한 한 PC만 보냅니다.</li>
+        <li data-sec="local">매일 이 PC에서 버전 확인 명령을 실행합니다. 버전이 낮아지는 등 의심스러운 결과는 <b>버전 변경 확인</b>으로 보류하니 직접 확인하세요.</li>
+        <li data-sec="hub">허용할 서버는 <code>.env</code>의 <code>AGENT_ALLOW_IPS</code>에 적습니다. 보고 내용은 암호화되지 않으니 사내망에서만 쓰세요.</li>
+        <li data-sec="hub">설치 스크립트에는 그 서버의 토큰이 들어 있습니다. 메신저나 메일로 보내지 말고, 유출이 의심되면 <b>새 설치 스크립트 만들기</b>로 바꾸세요.</li>
+        <li data-sec="hub">보류된 보고는 그 서버에서 실제 버전을 확인한 뒤 적용하세요. 훔친 토큰으로 가짜 버전을 보낼 수도 있습니다.</li>
+      </ul>
+    </details>
+    <button type="button" id="secOk" class="sec-ok" autofocus>확인했어요</button>
   </dialog>
   <dialog id="mailModal" class="modal">
     <div class="modal-head">
-      <h3>메일 설정</h3>
-      <button type="button" id="mailClose" class="ghost small">닫기 ×</button>
+      <h3 tabindex="-1" autofocus>메일 설정</h3>
+      <button type="button" id="mailClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="muted">관련 KISA 공지를 메일로 받습니다. 메일 계정의 보내기(SMTP) 서버를 씁니다. Gmail·네이버는 일반 비밀번호 대신 <b>앱 비밀번호</b>를 만들어 넣어야 합니다.</p>
-    <div class="mail-presets">빠른 입력: <button type="button" class="ghost small bordered" data-mailpreset="gmail">Gmail</button> <button type="button" class="ghost small bordered" data-mailpreset="naver">네이버</button> <button type="button" class="ghost small bordered" data-mailpreset="outlook">Outlook</button></div>
-    <div class="mail-grid">
-      <label>SMTP 서버<input id="mail_host" placeholder="smtp.gmail.com"></label>
+    <p class="muted">관련 공지가 새로 나오면 메일로 알려 드립니다.</p>
+    <div class="mail-presets" role="group" aria-label="메일 서비스"><button type="button" data-mailpreset="gmail">Gmail</button><button type="button" data-mailpreset="naver">네이버</button><button type="button" data-mailpreset="custom">직접 입력</button></div>
+    <div id="mailHow" class="mail-how" hidden></div>
+    <div class="mail-grid" id="mailServer" hidden>
+      <label>보내는 서버 (SMTP)<input id="mail_host" placeholder="smtp.company.com"></label>
       <label>포트<input id="mail_port" placeholder="465"></label>
-      <label class="chk"><input type="checkbox" id="mail_secure"> SSL(465)</label>
-      <label>계정(아이디)<input id="mail_user" placeholder="me@gmail.com" autocomplete="off"></label>
+      <label class="chk"><input type="checkbox" id="mail_secure"> SSL 사용 (보통 465 포트)</label>
+    </div>
+    <div class="mail-grid one">
+      <label>메일 계정<input id="mail_user" placeholder="me@gmail.com" autocomplete="off"></label>
       <label>비밀번호<input id="mail_pass" type="password" autocomplete="new-password"></label>
-      <label>보내는 사람<input id="mail_from" placeholder="비우면 계정과 같음"></label>
-      <label>받는 사람 (쉼표로 여러 명)<input id="mail_to" placeholder="security@company.com"></label>
+      <label>받는 사람<input id="mail_to" placeholder="여러 명이면 쉼표로 구분"></label>
     </div>
     <div id="mailSenderBox" class="mail-sender" hidden>
       <label class="chk"><input type="checkbox" id="mail_sender"> 팀 알림 메일을 이 PC에서 보냅니다</label>
       <div id="mailSenderNote" class="muted"></div>
     </div>
-    <p id="mailState" class="muted"></p>
+    <p id="mailState"></p>
+    <details class="sec-more" id="mailMore">
+      <summary>자세히</summary>
+      <div class="mail-grid one"><label>보내는 사람 주소<input id="mail_from" placeholder="비우면 메일 계정과 같음"></label></div>
+      <ul>
+        <li id="mailEnc"></li>
+        <li>같은 Windows 계정을 쓰는 사람은 메일을 보낼 수 있으니 알림 전용 계정을 쓰는 것이 안전합니다.</li>
+      </ul>
+    </details>
     <div class="modal-btns">
       <button type="button" id="mailTest" class="ghost bordered">저장 후 테스트 메일</button>
       <button type="button" id="mailSave" class="done">저장</button>
@@ -407,28 +424,28 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
   </dialog>
   <dialog id="reportCfg" class="modal wide">
     <div class="modal-head">
-      <h3>GPT용 양식</h3>
-      <button type="button" id="cfgClose" class="ghost small">닫기 ×</button>
+      <h3 tabindex="-1" autofocus>GPT용 양식</h3>
+      <button type="button" id="cfgClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="muted">'GPT 프롬프트 복사'에 예시로 들어가는 양식입니다. <code>[작성자명]</code> 자리에 작성자가 들어갑니다.</p>
+    <p class="muted">GPT에 예시로 보내는 글입니다. <code>[작성자명]</code>은 작성자 이름으로 바뀝니다.</p>
     <textarea id="tplBox" rows="16"></textarea>
     <div class="modal-btns"><button type="button" id="tplReset" class="ghost small">기본 양식 복원</button></div>
   </dialog>
   <dialog id="extrasModal" class="modal">
     <div class="modal-head">
-      <h3>추가 기능</h3>
-      <button type="button" id="extrasClose" class="ghost small">닫기 ×</button>
+      <h3 tabindex="-1" autofocus>추가 기능</h3>
+      <button type="button" id="extrasClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="muted">필요한 사람만 켜서 쓰는 기능입니다. 켜고 끄는 것은 이 PC에만 적용됩니다.</p>
-    <label class="extra-item"><input type="checkbox" id="extraReport">
-      <span><b>보고서</b><br><span class="muted">현황을 PDF·Word·메일로 만들어 줍니다.</span></span></label>
-    <label class="extra-item"><input type="checkbox" id="extraCert">
-      <span><b>SSL 인증서 만료일</b><br><span class="muted">만료일을 보여 주고 만료 전에 알려 줍니다.</span></span></label>
+    <p class="muted">필요한 것만 켜세요. 이 PC에만 적용됩니다.</p>
+    <label class="extra-item"><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 16.5h4"/></svg></span>
+      <span class="extra-txt"><b>보고서</b><span>현황을 PDF, Word, 메일 글로 만듭니다.</span></span><input type="checkbox" class="switch" id="extraReport"></label>
+    <label class="extra-item"><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2"/></svg></span>
+      <span class="extra-txt"><b>SSL 인증서 만료일</b><span>만료되기 전에 알려 드립니다.</span></span><input type="checkbox" class="switch" id="extraCert"></label>
   </dialog>
   <dialog id="clModal" class="modal wide">
     <div class="modal-head">
-      <h3>패치노트</h3>
-      <button type="button" id="clClose" class="ghost small">닫기 ×</button>
+      <h3 tabindex="-1" autofocus>패치노트</h3>
+      <button type="button" id="clClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div id="clBody" class="changelog"></div>
   </dialog>

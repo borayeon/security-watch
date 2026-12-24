@@ -154,7 +154,8 @@ namespace SecurityWatchLauncher
             TextRenderer.DrawText(g, "!", _fTitle, ic, accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             int tx = ic.Right + S(14);
             bool allCert = _items.TrueForAll(a => Col(a, 0).StartsWith("cert:"));
-            string title = allCert ? (_items.Count == 1 ? "인증서 만료가 다가옵니다" : "인증서 만료 알림 " + _items.Count + "건")
+            bool allSelf = _items.TrueForAll(a => Col(a, 0).StartsWith("self:"));
+            string title = allSelf ? "Security Watch 새 버전이 나왔습니다" : allCert ? (_items.Count == 1 ? "인증서 만료가 다가옵니다" : "인증서 만료 알림 " + _items.Count + "건")
                 : (_items.Count == 1 ? "새 보안공지가 있습니다" : "새 알림 " + _items.Count + "건");
             Text2(g, title, _fTitle, Ink, new Rectangle(tx, S(18), _closeRect.Left - tx - S(8), S(26)));
             string sub = "'확인'을 누를 때까지 이 창이 남습니다";
@@ -192,7 +193,7 @@ namespace SecurityWatchLauncher
                 var pr = new Rectangle(x, iy, ps.Width + S(14), S(20));
                 using (var pb = new SolidBrush(bg)) using (var p = Round(pr, S(10))) g.FillPath(pb, p);
                 TextRenderer.DrawText(g, pill, _fPill, pr, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                Text2(g, Col(a, 0).StartsWith("cert:") ? "인증서 만료" : "신규 보안공지", _fSmall, Muted, new Rectangle(pr.Right + S(8), iy, S(160), S(20)));
+                Text2(g, Col(a, 0).StartsWith("cert:") ? "인증서 만료" : Col(a, 0).StartsWith("self:") ? "프로그램 새 버전" : "신규 보안공지", _fSmall, Muted, new Rectangle(pr.Right + S(8), iy, S(160), S(20)));
                 // 2줄: 기술 · 시스템
                 string tech = Col(a, 2), sys = Col(a, 4);
                 var tr = new Rectangle(x, iy + S(24), r.Right - x - S(14), S(22));

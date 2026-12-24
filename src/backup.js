@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { appHome, writeFileAtomic } from "./paths.js";
-import { getSystems, getDeletedHistory, replaceSystems, isDay } from "./systems.js";
+import { getSystems, withoutSelf, getDeletedHistory, replaceSystems, isDay } from "./systems.js";
 import { listPosts, updateStatus, saveDb, getMeta, setMeta, deleteMeta, deleteMetaPrefix, listMeta } from "./db.js";
 import { getSettings, updateSettings } from "./settings.js";
 
@@ -43,7 +43,7 @@ export function buildBackup() {
 }
 
 export function backupSummary(b) {
-  const systems = Array.isArray(b?.systems) ? b.systems : [];
+  const systems = Array.isArray(b?.systems) ? withoutSelf(b.systems) : [];
   return {
     createdAt: b?.createdAt || "",
     systems: systems.length,

@@ -117,6 +117,7 @@ function palSource() {
     { kind: "이동", label: "시스템 관리", run: () => showTab("systems") },
     { kind: "기능", label: "지금 수집", hint: "KISA 공지 바로 가져오기", run: () => $("collect").click() },
     { kind: "기능", label: "메일 설정", run: () => $("openMail").click() },
+    { kind: "기능", label: "사용 안내", run: () => openHelp() },
     { kind: "기능", label: "패치노트", run: () => $("openChangelog").click() },
     { kind: "기능", label: "보안 주의사항", run: () => openSecurity() },
     { kind: "기능", label: "시스템 추가", run: () => { showTab("systems"); $("addSys").click(); } },
@@ -186,7 +187,7 @@ function agentBadge(sid) {
 let agentSid = "", agentKind = localStorage.getItem("sw.agentKind") || "ps", agentInfo = null, agentToken = "";
 async function openAgent(si) {
   const s = edit[si];
-  if (!s || !(data || []).some(x => x.id === s.id)) return alert("시스템이 아직 저장되지 않았습니다. 잠시 후 다시 눌러 주세요.");
+  if (!s || !(data || []).some(x => x.id === s.id)) return tell("시스템이 아직 저장되지 않았습니다. 잠시 후 다시 눌러 주세요.");
   if (agentSid !== s.id) agentToken = ""; // 토큰 원문은 발급 직후 이 창에서만 보임
   agentSid = s.id;
   $("agentSysName").textContent = s.name;
@@ -246,26 +247,26 @@ async function resolveHeld(sid, techId, apply) {
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-agent]");
-  if (b) { openAgent(Number(b.dataset.agent)).catch(err => alert("자동 보고 설정을 열지 못했습니다: " + err.message)); return; }
+  if (b) { openAgent(Number(b.dataset.agent)).catch(err => tell("자동 보고 설정을 열지 못했습니다: " + err.message)); return; }
   const k = e.target.closest("[data-agent-kind]");
   if (k) { agentKind = k.dataset.agentKind; localStorage.setItem("sw.agentKind", agentKind); renderAgent(); return; }
   const h = e.target.closest("[data-held]");
-  if (h) { const [sid, tid, ap] = h.dataset.held.split("|"); resolveHeld(sid, tid, ap === "1").catch(err => alert(err.message)); }
+  if (h) { const [sid, tid, ap] = h.dataset.held.split("|"); resolveHeld(sid, tid, ap === "1").catch(err => tell(err.message)); }
 });
 $("agentUrl").addEventListener("input", () => { localStorage.setItem("sw.agentUrl", $("agentUrl").value.trim()); renderAgent(); });
 $("agentCopy").addEventListener("click", () => copy($("agentScript").value, "설치 스크립트를 복사했습니다. 이 서버에서 관리자 권한으로 실행해 주세요."));
 $("agentClose").addEventListener("click", () => { agentToken = ""; $("agentModal").close(); });
-$("agentRefresh").addEventListener("click", () => loadAgentInfo().then(() => loadSystems()).catch(err => alert(err.message)));
+$("agentRefresh").addEventListener("click", () => loadAgentInfo().then(() => loadSystems()).catch(err => tell(err.message)));
 $("agentReissue").addEventListener("click", async () => {
-  if (agentInfo.enabled && !confirm("새 토큰을 발급하면 이미 설치한 스크립트는 더 이상 보고할 수 없고, 고정된 IP도 해제됩니다. 계속할까요?")) return;
+  if (agentInfo.enabled && !await ask("새 설치 스크립트를 만들까요?\n이미 설치한 스크립트는 더 이상 보고할 수 없고, 고정된 IP도 해제됩니다.", { ok: "새로 만들기" })) return;
   try {
     agentToken = (await api(`/api/agents/${enc(agentSid)}/token`, { method: "POST", body: "{}" })).token;
     await loadAgentInfo(); loadSystems();
     note("설치 스크립트를 만들었습니다. 이 창을 닫으면 토큰은 다시 볼 수 없습니다.");
-  } catch (err) { alert(err.message); }
+  } catch (err) { tell(err.message); }
 });
 $("agentRevoke").addEventListener("click", async () => {
-  if (!confirm("이 시스템의 자동 보고를 해제할까요? 설치된 스크립트의 보고는 모두 거부됩니다.")) return;
+  if (!await ask("자동 보고를 해제할까요?\n설치된 스크립트의 보고는 모두 거부됩니다.", { ok: "해제", danger: true })) return;
   const r = await api(`/api/agents/${enc(agentSid)}`, { method: "DELETE" });
   agentToken = ""; applyServerSystems(r.systems, { forceRender: true }); await loadAgentInfo();
   note("자동 보고를 해제했습니다.");
@@ -311,7 +312,7 @@ document.addEventListener("click", async (e) => {
   if (set) {
     try { const r = await api("/api/local-check", { method: "PUT", body: JSON.stringify({ systemId: set.dataset.localset }) }); applyServerSystems(r.systems, { forceRender: true });
       note(set.dataset.localset ? "이 PC로 지정했습니다. 지금 한 번 점검합니다." : "이 PC 자동 점검을 껐습니다.");
-      if (set.dataset.localset) runLocal(); } catch (err) { alert(err.message); }
+      if (set.dataset.localset) runLocal(); } catch (err) { tell(err.message); }
     return;
   }
   if (e.target.closest("[data-localrun]")) runLocal();
@@ -322,16 +323,15 @@ async function runLocal() {
     const r = await api("/api/local-check/run", { method: "POST", body: "{}" });
     applyServerSystems(r.systems, { forceRender: true });
     note(`점검 완료: 바뀐 버전 ${r.applied.length}건${r.held.length ? `, 확인 필요 ${r.held.length}건` : ""}${r.failed.length ? `, 확인 실패 ${r.failed.length}건(${r.failed.join(", ")})` : ""}`);
-  } catch (err) { alert("점검 실패: " + err.message); }
+  } catch (err) { tell("점검 실패: " + err.message); }
 }
 async function openMail() {
   const m = await api("/api/settings/mail");
   for (const k of ["host", "port", "user", "from", "to"]) $("mail_" + k).value = m[k] || "";
   $("mail_secure").checked = !!m.secure;
   $("mail_pass").value = ""; $("mail_pass").placeholder = m.hasPass ? "(저장됨 · 바꿀 때만 입력)" : "앱 비밀번호";
-  const state = [m.configured ? (m.source === "env" ? "현재 .env 설정으로 발송 중입니다. 여기서 저장하면 화면 설정이 우선합니다." : "설정됨") : "아직 설정되지 않았습니다."];
-  if (m.encrypted) state.push(`🔒 비밀번호는 ${m.backend}로 암호화해 저장했습니다. 이 PC의 이 Windows 계정에서만 풀 수 있습니다.`);
-  else state.push(`🔒 비밀번호는 저장할 때 ${m.backend}로 암호화됩니다.`);
+  const state = !m.configured ? [] : m.source === "env" ? ["지금은 .env 설정으로 보내고 있습니다. 여기서 저장하면 이 설정을 씁니다."] : ["✓ 메일 알림이 켜져 있습니다."];
+  $("mailEnc").textContent = `비밀번호는 ${m.backend}로 암호화해 저장하고, 이 PC의 이 Windows 계정에서만 풀 수 있습니다.`;
   if (m.passError) state.push("⚠ " + m.passError);
   if (m.envPlainPass) state.push("⚠ .env의 SMTP_PASS에 비밀번호가 평문으로 있습니다. 여기서 비밀번호를 저장한 뒤 .env에서 SMTP_PASS 줄을 지워 주세요.");
   $("mailState").innerHTML = state.map(x => `<div>${esc(x)}</div>`).join("");
@@ -343,32 +343,70 @@ async function openMail() {
       : m.mailSender ? `지금은 ${m.mailSender} PC가 보내고 있습니다. 체크하고 저장하면 이 PC로 바뀝니다. 메일 설정은 PC마다 따로 저장됩니다.`
       : "아직 메일을 보내는 PC가 없습니다. 저장하면 이 PC가 보냅니다. 메일 설정은 PC마다 따로 저장됩니다.";
   }
+  const known = Object.entries(MAIL_PRESETS).find(([, v]) => v[0] === m.host)?.[0];
+  markPreset(known || (m.host ? "custom" : ""));
+  $("mailMore").open = !!m.from && m.from !== m.user;
   $("mailModal").showModal();
 }
-const MAIL_PRESETS = { gmail: ["smtp.gmail.com", 465, true], naver: ["smtp.naver.com", 465, true], outlook: ["smtp.office365.com", 587, false] };
+const MAIL_PRESETS = { gmail: ["smtp.gmail.com", 465, true], naver: ["smtp.naver.com", 465, true] };
+// 메일 서비스마다 미리 해 둘 일. Microsoft는 비밀번호로 보내는 방식(SMTP 기본 인증)을 개인 계정은 막았고, 회사 계정도 2027년 1월 말부터 막는다
+const MAIL_HOW = {
+  gmail: `Google 계정에서 <b>2단계 인증</b>을 켜고 <b>앱 비밀번호</b>를 만들어 넣으세요. <a href="https://support.google.com/mail/answer/185833?hl=ko" target="_blank" rel="noopener">만드는 법</a>`,
+  naver: "네이버 메일 환경설정에서 <b>IMAP/SMTP</b>를 켜고, 2단계 인증에서 만든 <b>애플리케이션 비밀번호</b>를 넣으세요.",
+  custom: "회사 메일의 보내는 서버와 포트는 전산 담당자에게 물어보세요. Outlook.com과 Hotmail은 쓸 수 없습니다."
+};
+const MS_PERSONAL = "⚠ Outlook.com과 Hotmail은 Microsoft가 비밀번호로 보내는 방식을 막아 쓸 수 없습니다. 다른 메일을 써 주세요.";
+const MS_WORK = "⚠ Microsoft 365 메일은 2027년 1월 말부터 이 방식이 차례로 막힙니다. 전산 담당자에게 다른 보내는 서버를 물어보세요.";
+function mailHow(name) {
+  const host = $("mail_host").value.trim().toLowerCase(), user = $("mail_user").value.trim().toLowerCase();
+  const ms = /(^|\.)(office365|outlook|hotmail|live)\.com$/.test(host), personal = /@(outlook|hotmail|live|msn)\.[a-z.]+$/.test(user);
+  const warn = personal && (ms || !host) || host === "smtp-mail.outlook.com" ? MS_PERSONAL : ms ? MS_WORK : "";
+  $("mailHow").classList.toggle("warn", !!warn);
+  $("mailHow").innerHTML = warn || MAIL_HOW[name] || "";
+  $("mailHow").hidden = !$("mailHow").innerHTML;
+}
+const mailPreset = () => document.querySelector('[data-mailpreset][aria-pressed="true"]')?.dataset.mailpreset || "";
+for (const id of ["mail_host", "mail_user"]) $(id).addEventListener("input", () => mailHow(mailPreset()));
 document.addEventListener("click", (e) => {
   const p = e.target.closest("[data-mailpreset]"); if (!p) return;
-  const [h, port, sec] = MAIL_PRESETS[p.dataset.mailpreset];
-  $("mail_host").value = h; $("mail_port").value = port; $("mail_secure").checked = sec;
+  const v = MAIL_PRESETS[p.dataset.mailpreset];
+  if (v) { $("mail_host").value = v[0]; $("mail_port").value = v[1]; $("mail_secure").checked = v[2]; }
+  markPreset(p.dataset.mailpreset);
+  if (!v) $("mail_host").focus();
 });
+function markPreset(name) {
+  document.querySelectorAll("[data-mailpreset]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mailpreset === name)));
+  $("mailServer").hidden = name !== "custom";
+  mailHow(name);
+}
+// 계정만 적고 메일 서비스를 고르지 않으면 조용히 꺼진 채 저장되므로 먼저 알림
+function mailReady() {
+  if ($("mail_host").value.trim() || !($("mail_user").value.trim() || $("mail_to").value.trim())) return true;
+  $("mailState").textContent = "⚠ 위에서 메일 서비스를 골라 주세요."; return false;
+}
 function mailForm() {
   return { host: $("mail_host").value, port: $("mail_port").value, secure: $("mail_secure").checked, user: $("mail_user").value,
     pass: $("mail_pass").value, from: $("mail_from").value || $("mail_user").value, to: $("mail_to").value,
     ...($("mailSenderBox").hidden ? {} : { sendFromHere: $("mail_sender").checked }) };
 }
-$("openMail").addEventListener("click", () => openMail().catch(err => alert(err.message)));
+$("openMail").addEventListener("click", () => openMail().catch(err => tell(err.message)));
 $("mailClose").addEventListener("click", () => $("mailModal").close());
 $("mailSave").addEventListener("click", async () => {
+  if (!mailReady()) return;
   try { await api("/api/settings/mail", { method: "PUT", body: JSON.stringify(mailForm()) }); $("mailModal").close(); note("메일 설정을 저장했습니다."); }
-  catch (err) { alert(err.message); }
+  catch (err) { tell(err.message); }
 });
 $("mailTest").addEventListener("click", async () => {
+  if (!mailReady()) return;
   try {
     await api("/api/settings/mail", { method: "PUT", body: JSON.stringify(mailForm()) });
     $("mailState").textContent = "테스트 메일을 보내는 중…";
     await api("/api/settings/mail/test", { method: "POST", body: "{}" });
     $("mailState").textContent = "✓ 테스트 메일을 보냈습니다. 받은편지함(또는 스팸함)을 확인하세요.";
-  } catch (err) { $("mailState").textContent = "✗ 실패: " + err.message; }
+  } catch (err) {
+    $("mailState").textContent = /\b53[45]\b|EAUTH|Invalid login/i.test(err.message)
+      ? "✗ 로그인하지 못했습니다. 계정과 앱 비밀번호, 위 안내를 다시 확인해 주세요. (" + err.message.slice(0, 160) + ")" : "✗ 실패: " + err.message;
+  }
 });
 
 /* ───────── 버전 대장 ───────── */
@@ -551,6 +589,7 @@ async function loadSystems(forceRender = false) {
   applyServerSystems(await api("/api/systems"), { forceRender });
 }
 async function loadStats() {
+  loadSelf();
   const s = await api("/api/stats");
   $("postBadge").textContent = s.pending || "";
   return s;
@@ -630,7 +669,7 @@ async function saveAll(silent = false) {
   catch (err) {
     setSaveState("error", `저장 실패: ${err.message} 잠시 뒤 자동으로 다시 저장합니다.`);
     clearTimeout(saveTimer); saveTimer = setTimeout(() => saveAll(true).catch(() => {}), 5000); // 다른 PC가 저장 중이거나 서버가 잠깐 꺼진 경우
-    if (!silent) alert("저장 실패: " + err.message); throw err;
+    if (!silent) tell("저장 실패: " + err.message); throw err;
   }
   finally {
     savePromise = null;
@@ -930,7 +969,7 @@ function renderIssues() {
   if (!data.length) {
     renderHero(sum, []);
     renderNewBanner(new Set());
-    $("issues").innerHTML = `<div class="empty">등록된 시스템이 없습니다.<br><a href="#systems" data-goto="systems">시스템 관리</a>에서 시스템과 기술을 먼저 등록하세요.</div>`;
+    $("issues").innerHTML = `<div class="empty first"><b>먼저 시스템을 등록해 주세요</b><span>쓰는 기술 이름과 현재 버전만 적으면 할 일을 찾아 드립니다.</span><button type="button" data-goto="systems">시스템 등록하기</button></div>`;
     return;
   }
   const newIds = getNewIds();
@@ -1018,6 +1057,54 @@ function renderIssues() {
     + (ok.length ? `<p class="muted ok-line">이상 없음: ${ok.join(" · ")}</p>` : "")
     + recentHtml;
 }
+
+// 이 프로그램 자신 점검: 시스템 목록·개수·보고서와 섞지 않고 따로 보여 줌
+let selfInfo = null;
+const SELF_TEXT = {
+  ok: ["이상 없음", ""],
+  update: ["새 버전 필요", "Security Watch 새 버전을 받으세요"],
+  waiting: ["새 버전 기다리는 중", "고친 새 버전이 아직 없습니다"],
+  unknown: ["새 버전 확인 필요", "새 버전이 나왔는지 확인해 주세요"]
+};
+function selfGuide(s) {
+  if (s.state === "waiting") return "새 버전이 나오면 여기에 알려 드립니다. 지금 하실 일은 없습니다.";
+  if (s.state === "unknown") return "새 버전이 있는지 자동으로 확인하지 못했습니다.";
+  return s.shared ? `공용 폴더의 실행 파일을 v${s.latest}로 바꾸고 각 PC에서 다시 실행하세요.` : `실행 파일만 v${s.latest}로 바꾸면 되고 데이터는 그대로 남습니다.`;
+}
+const selfLink = (s, cls = "") => ["update", "unknown"].includes(s.state) ? `<a class="${cls}" href="${esc(s.link)}" target="_blank" rel="noopener">${s.state === "update" ? "새 버전 받기" : "다운로드 페이지 열기"}</a>` : "";
+async function loadSelf() {
+  try { selfInfo = await api("/api/self"); } catch { return; }
+  renderSelf();
+}
+function renderSelf() {
+  const s = selfInfo; if (!s) return;
+  const [label, title] = SELF_TEXT[s.state] || SELF_TEXT.ok;
+  const bad = s.state !== "ok";
+  const box = $("selfNote");
+  box.hidden = !bad;
+  box.className = `self-note is-${s.state}`;
+  const names = s.parts.filter(p => p.notices.length).map(p => p.name).join(", ");
+  box.innerHTML = bad ? `<div><b>${title}</b><span>이 프로그램에 든 ${esc(names)}에 보안 공지가 있습니다. ${selfGuide(s)}</span></div>
+    <button type="button" class="ghost small" data-open-self>자세히</button>${selfLink(s, "self-get")}` : "";
+  const row = $("selfRow");
+  row.hidden = false;
+  row.innerHTML = `<strong>${esc(s.name)}</strong><span class="badge ${bad ? s.state === "waiting" ? "info" : "warn" : "good"}">${label}</span><span class="muted">버전은 저절로 확인합니다</span>`;
+  if ($("selfModal").open) renderSelfModal();
+}
+function renderSelfModal() {
+  const s = selfInfo;
+  const li = (n) => `<li><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a> <span class="muted">${esc(fmtDate(n.published_at))}${n.fixed ? ` · ${esc(String(n.fixed).replace(/\s*이상$/, ""))}부터 해결` : ""}</span></li>`;
+  $("selfBody").innerHTML = `<p class="self-lead">${s.state === "ok" ? "이 프로그램에 해당하는 KISA 공지가 없습니다." : `<b>${SELF_TEXT[s.state][1]}</b><br>${selfGuide(s)}`}</p>
+    <ul class="self-parts">${s.parts.map(p => `<li><div><b>${esc(p.name)}</b> <span class="muted">${esc(p.version)}</span><span class="badge ${p.notices.length ? "warn" : "good"}">${p.notices.length ? `공지 ${p.notices.length}건` : "이상 없음"}</span></div>
+      ${p.notices.length ? `<ul>${p.notices.map(li).join("")}</ul>` : ""}
+      ${p.unsure.length ? `<details><summary>공지에 버전이 없어 판단하지 못한 공지 ${p.unsure.length}건</summary><ul>${p.unsure.map(li).join("")}</ul></details>` : ""}</li>`).join("")}</ul>
+    <p class="muted self-foot">프로그램에 들어 있는 부품이라 따로 올릴 수 없고, Security Watch를 새 버전으로 바꾸면 함께 바뀝니다. 지금 v${esc(s.version)}${selfLink(s) ? ` · ${selfLink(s)}` : ""}</p>`;
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-open-self]") || !selfInfo) return;
+  renderSelfModal(); $("selfModal").showModal();
+});
+$("selfClose").addEventListener("click", () => $("selfModal").close());
 
 function renderNewBanner(newIds = getNewIds()) {
   const box = $("newAlertBox");
@@ -1144,7 +1231,7 @@ document.addEventListener("click", async (e) => {
     if (!s) return;
     applyServerSystems(await api(`/api/systems/${enc(s.id)}/techs/${enc(tid)}/name-ok`, { method: "POST", body: "{}" }), { forceRender: true });
     note("이름을 확인했습니다. 이 이름의 KISA 공지가 나오면 알려 드립니다.");
-  } catch (err) { alert("처리 실패: " + err.message); }
+  } catch (err) { tell("처리 실패: " + err.message); }
 });
 
 function targetCell(t) {
@@ -1275,11 +1362,11 @@ async function complete(sid, tid) {
     pendingDone = { sid, tid, name: t.name };
     $("doneInfo").innerHTML = `<b>${esc(t.name)}</b> · ${esc(sys?.name || "")}<br><span class="vflow">${esc(plan.from || "버전 미입력")} <i>→</i> <b>${esc(plan.target)}</b></span>`;
     const li = (list) => list.map(p => `<li>${esc(p.title)}</li>`).join("");
-    $("donePlan").innerHTML = (plan.close.length ? `<p class="plan-ok">이 시스템에서 '조치 완료'로 정리되는 공지 ${plan.close.length}건</p><ul>${li(plan.close)}</ul>` : `<p class="muted">정리되는 공지가 없습니다.</p>`)
-      + (plan.remain.length ? `<p class="plan-warn">더 높은 버전이 필요해 남는 공지 ${plan.remain.length}건</p><ul>${li(plan.remain)}</ul>` : "");
+    $("donePlan").innerHTML = (plan.close.length ? `<details><summary class="plan-ok">공지 ${plan.close.length}건을 조치 완료로 정리합니다</summary><ul>${li(plan.close)}</ul></details>` : `<p class="muted">정리되는 공지가 없습니다.</p>`)
+      + (plan.remain.length ? `<details><summary class="plan-warn">${plan.remain.length}건은 더 높은 버전이 필요해 남습니다</summary><ul>${li(plan.remain)}</ul></details>` : "");
     $("doneDate").value = todayStr();
     $("doneModal").showModal();
-  } catch (err) { alert("처리 실패: " + err.message); }
+  } catch (err) { tell("처리 실패: " + err.message); }
 }
 $("doneCancel").addEventListener("click", () => { pendingDone = null; $("doneModal").close(); });
 $("doneForm").addEventListener("submit", async (e) => {
@@ -1299,7 +1386,7 @@ $("doneForm").addEventListener("submit", async (e) => {
     const t = updated.find(x => x.id === sid)?.techs.find(x => x.id === tid);
     const h = t?.history?.at(-1);
     noteUndo(`${name} ${h?.from || "?"} → ${h?.to} 업데이트 완료${h?.acked?.length ? ` · 공지 ${h.acked.length}건 정리` : ""}`, () => undoUpdate(sid, tid, name));
-  } catch (err) { alert("처리 실패: " + err.message); }
+  } catch (err) { tell("처리 실패: " + err.message); }
 });
 async function undoUpdate(sid, tid, name = "") {
   try {
@@ -1308,7 +1395,7 @@ async function undoUpdate(sid, tid, name = "") {
     applyServerSystems(updated, { forceRender: true });
     loadStats(); if (!$("tab-posts").hidden) loadPosts();
     note(`${name || "업데이트"} 완료 처리를 되돌렸습니다.`);
-  } catch (err) { alert("되돌리기 실패: " + err.message); }
+  } catch (err) { tell("되돌리기 실패: " + err.message); }
 }
 // 이 시스템·기술에서만 공지 처리 (postIds 생략 시 미처리 공지 전체)
 async function ackItem(sid, tid, status, postIds) {
@@ -1321,7 +1408,7 @@ async function ackItem(sid, tid, status, postIds) {
     applyServerSystems(r.systems, { forceRender: true });
     loadStats(); if (!$("tab-posts").hidden) loadPosts();
     noteUndo(`${t?.name || ""}: 공지 ${r.acked.length}건 '${status === "na" ? "영향 없음" : "조치 완료"}' 처리`, () => unackItem(sid, tid, r.acked));
-  } catch (err) { alert("처리 실패: " + err.message); }
+  } catch (err) { tell("처리 실패: " + err.message); }
 }
 async function unackItem(sid, tid, postIds) {
   try {
@@ -1329,7 +1416,7 @@ async function unackItem(sid, tid, postIds) {
     applyServerSystems(updated, { forceRender: true });
     loadStats(); if (!$("tab-posts").hidden) loadPosts();
     note(`처리를 되돌렸습니다. (공지 ${postIds.length}건)`);
-  } catch (err) { alert("되돌리기 실패: " + err.message); }
+  } catch (err) { tell("되돌리기 실패: " + err.message); }
 }
 
 document.addEventListener("click", async (e) => {
@@ -1374,7 +1461,7 @@ document.addEventListener("click", async (e) => {
       await Promise.all([loadSystems(), loadStats()]);
       if (!$("tab-posts").hidden) loadPosts();
       note(`'${st}' 상태로 변경했습니다.`);
-    } catch (err) { alert("처리 실패: " + err.message); }
+    } catch (err) { tell("처리 실패: " + err.message); }
   }
   else if (d.goto) { e.preventDefault(); showTab(d.goto); }
   else if (d.open) {
@@ -1405,13 +1492,19 @@ document.addEventListener("click", async (e) => {
   else if (d.deltech) {
     const [si, ti] = d.deltech.split("|").map(Number);
     const t = edit[si].techs[ti];
-    if (t.name && !confirm(`'${t.name}' 기술을 삭제할까요?`)) return;
-    edit[si].techs.splice(ti, 1); setDirty(true, 0); renderSystems();
+    const sid = edit[si].id;
+    if (t.name && !await ask(`'${t.name}' 기술을 삭제할까요?`, { ok: "삭제", danger: true })) return;
+    // 묻는 동안 다른 PC의 변경이 들어와도 엉뚱한 항목을 지우지 않게 id로 다시 찾음
+    const cur = edit.find(x => x.id === sid), at = cur ? cur.techs.findIndex(x => x.id === t.id) : -1;
+    if (at < 0) return note("이미 삭제된 기술입니다.");
+    cur.techs.splice(at, 1); setDirty(true, 0); renderSystems();
   }
   else if (d.delsys) {
     const s = edit[Number(d.delsys)];
-    if (!confirm(`'${s.name}' 시스템과 하위 기술 ${s.techs.length}개를 삭제할까요?`)) return;
-    edit.splice(Number(d.delsys), 1); setDirty(true, 0); renderSystems();
+    if (!await ask(`'${s.name}' 시스템을 삭제할까요?${s.techs.length ? `\n안에 있는 기술 ${s.techs.length}개도 함께 삭제됩니다.` : ""}`, { ok: "삭제", danger: true })) return;
+    const at = edit.findIndex(x => x.id === s.id);
+    if (at < 0) return note("이미 삭제된 시스템입니다.");
+    edit.splice(at, 1); setDirty(true, 0); renderSystems();
   }
 });
 
@@ -1422,7 +1515,7 @@ document.addEventListener("change", async (e) => {
       await api(`/api/posts/${enc(el.dataset.postDate)}/status`, { method: "PATCH", body: JSON.stringify({ actionDate: el.value }) });
       note(el.value ? `조치 일자를 ${el.value}로 저장했습니다.` : "조치 일자를 비웠습니다.");
       await loadSystems();
-    } catch (err) { alert("조치 일자 저장 실패: " + err.message); }
+    } catch (err) { tell("조치 일자 저장 실패: " + err.message); }
   }
 });
 
@@ -1706,7 +1799,7 @@ async function runImportParse() {
     parsedItems = (res.items || []).map(it => ({ ...it, checked: true }));
     renderImportPreview();
     if (!parsedItems.length) note("추출된 기술이 없습니다. 줄바꿈으로 기술을 구분해 보세요.");
-  } catch (err) { alert("분석 실패: " + err.message); }
+  } catch (err) { tell("분석 실패: " + err.message); }
 }
 
 $("openImport").addEventListener("click", () => {
@@ -1843,7 +1936,7 @@ $("csvFile").addEventListener("change", async () => {
   if (!file) return;
   let rows;
   try { rows = parseCsv(await readCsvFile(file)); }
-  catch (err) { return alert("CSV를 읽지 못했습니다: " + err.message); }
+  catch (err) { return tell("CSV를 읽지 못했습니다: " + err.message); }
   if (!rows.length) return note("CSV에 내용이 없습니다.");
 
   const norm = (h) => String(h || "").replace(/\s+/g, "").toLowerCase();
@@ -1929,7 +2022,7 @@ $("backupExport").addEventListener("click", async () => {
     text = await r.text();
     if (!r.ok) throw new Error((() => { try { return JSON.parse(text).error; } catch { return ""; } })() || `HTTP ${r.status}`);
     if (JSON.parse(text)?.app !== "security-watch") throw new Error("백업 내용을 만들지 못했습니다.");
-  } catch (err) { return alert("백업 파일을 받지 못했습니다: " + err.message); }
+  } catch (err) { return tell("백업 파일을 받지 못했습니다: " + err.message); }
   const b = JSON.parse(text);
   downloadFile(`security-watch-backup-${isoDay()}.json`, text, "application/json;charset=utf-8");
   note(`백업 파일을 받았습니다: 시스템 ${b.systems.length}개, 공지 처리 상태 ${(b.postStates || []).length}건 포함 (메일 비밀번호 제외). 사내 보안 문서로 보관하세요.`);
@@ -1940,11 +2033,11 @@ $("backupFile").addEventListener("change", async () => {
   if (!file) return;
   let b;
   try { b = JSON.parse(await file.text()); }
-  catch { return alert("백업 파일을 읽지 못했습니다. Security Watch에서 받은 .json 파일인지 확인해 주세요."); }
-  if (b?.app !== "security-watch" || !Array.isArray(b.systems)) return alert("Security Watch 백업 파일이 아닙니다.");
+  catch { return tell("백업 파일을 읽지 못했습니다. Security Watch에서 받은 .json 파일인지 확인해 주세요."); }
+  if (b?.app !== "security-watch" || !Array.isArray(b.systems)) return tell("Security Watch 백업 파일이 아닙니다.");
   const techs = b.systems.reduce((n, s) => n + (s.techs || []).length, 0);
   const when = b.createdAt ? new Date(b.createdAt).toLocaleString("ko-KR") : "알 수 없음";
-  const ok = confirm(`이 백업으로 지금 데이터를 바꿀까요?\n\n만든 시각: ${when}\n시스템 ${b.systems.length}개 · 기술 ${techs}개 · 공지 처리 상태 ${(b.postStates || []).length}건\n\n지금 데이터는 바꾸기 전에 data/backups 폴더에 자동으로 저장됩니다.\n메일 비밀번호는 이 PC에 저장된 것을 그대로 씁니다.`);
+  const ok = await ask(`이 백업으로 지금 데이터를 바꿀까요?\n${when}에 만든 백업입니다. 시스템 ${b.systems.length}개, 기술 ${techs}개, 공지 처리 상태 ${(b.postStates || []).length}건이 들어 있습니다.\n지금 데이터는 먼저 data/backups 폴더에 저장합니다.`, { ok: "바꾸기" });
   if (!ok) return;
   try {
     const r = await api("/api/backup/restore", { method: "POST", body: JSON.stringify(b) });
@@ -1956,7 +2049,7 @@ $("backupFile").addEventListener("change", async () => {
     if (typeof loadPosts === "function") loadPosts();
     note(`백업을 가져왔습니다: 시스템 ${r.systems}개 · 기술 ${r.techs}개, 공지 처리 상태 ${r.applied}건 적용` +
       (r.pending ? ` · ${r.pending}건은 공지가 들어오면 자동 적용` : "") + `. 이전 데이터: data/backups/${r.safety}`);
-  } catch (err) { alert("백업을 가져오지 못했습니다: " + err.message); }
+  } catch (err) { tell("백업을 가져오지 못했습니다: " + err.message); }
 });
 async function refreshBackupInfo() {
   try {
@@ -2185,8 +2278,9 @@ $$("[data-rep-view]").forEach(b => b.addEventListener("click", () => { repView =
 for (const [id, key] of [["repPeriod", "period"], ["repDetail", "detail"], ["repSystem", ""], ["repOrg", "org"], ["authorName", ""]]) {
   let before = $(id).value;
   $(id).addEventListener("focus", () => { before = $(id).value; });
-  $(id).addEventListener("change", () => {
-    if (mailEdited && !confirm("직접 고친 메일 본문이 새 내용으로 바뀝니다. 계속할까요?")) { $(id).value = before; return; }
+  $(id).addEventListener("change", async () => {
+    const prev = before; // 묻는 창이 닫히며 focus가 다시 와도 이전 값을 지킴
+    if (mailEdited && !await ask("메일 본문을 새로 만들까요?\n직접 고친 내용은 사라집니다.", { ok: "새로 만들기" })) { $(id).value = before = prev; return; }
     before = $(id).value;
     if (key) repSave({ [key]: $(id).value });
     if (id === "authorName") localStorage.setItem(AUTHOR_KEY, $(id).value);
@@ -2414,15 +2508,15 @@ async function changeStatus(ids, status, { undo = true } = {}) {
     }
     await Promise.all([loadSystems(), loadStats()]);
     if (!$("tab-posts").hidden) loadPosts();
-  } catch (err) { alert("상태 변경 실패: " + err.message); loadPosts(); }
+  } catch (err) { tell("상태 변경 실패: " + err.message); loadPosts(); }
 }
-document.addEventListener("click", (e) => {
+document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-set-st]");
   if (b) { e.preventDefault(); changeStatus([b.dataset.pid], b.dataset.setSt); return; }
   const bulk = e.target.closest("[data-bulk-st]");
   if (bulk) {
     const ids = [...picked];
-    if (ids.length >= 20 && !confirm(`선택한 공지 ${ids.length}건을 '${bulk.dataset.bulkSt}'(으)로 바꿀까요?`)) return;
+    if (ids.length >= 20 && !await ask(`선택한 공지 ${ids.length}건을 '${bulk.dataset.bulkSt}'(으)로 바꿀까요?`, { ok: "바꾸기" })) return;
     picked.clear();
     changeStatus(ids, bulk.dataset.bulkSt);
     return;
@@ -2498,7 +2592,7 @@ document.addEventListener("click", async (e) => {
     const r = await api("/api/backfill", { method: "POST", body: JSON.stringify({ days: Number(item.dataset.backfill) }) });
     note(r.inserted ? `지난 공지 ${r.inserted}건을 가져왔습니다. (내 기술 관련 ${r.matched}건)` : "새로 가져올 지난 공지가 없습니다.");
     await loadSystems(); await Promise.all([loadStats(), loadPosts()]);
-  } catch (err) { alert("지난 공지 가져오기 실패: " + err.message); }
+  } catch (err) { tell("지난 공지 가져오기 실패: " + err.message); }
   finally { b.disabled = false; b.textContent = label; }
 });
 $("relevance").addEventListener("change", loadPosts);
@@ -2515,7 +2609,7 @@ document.addEventListener("click", async (e) => {
   if (!b) return;
   e.preventDefault(); e.stopPropagation(); // summary 안의 버튼이라 접기/펼치기가 같이 일어나지 않게
   const ids = b.dataset.olderDone.split(",").filter(Boolean);
-  if (!ids.length || !confirm(`최신 공지로 대체된 지난 공지 ${ids.length}건을 '조치 완료'로 바꿀까요?\n(각 공지의 상태는 나중에 다시 바꿀 수 있습니다)`)) return;
+  if (!ids.length || !await ask(`최신 공지로 대체된 지난 공지 ${ids.length}건을 '조치 완료'로 바꿀까요?\n상태는 나중에 다시 바꿀 수 있습니다.`, { ok: "바꾸기" })) return;
   b.disabled = true;
   try {
     await api("/api/posts/status", { method: "POST", body: JSON.stringify({ ids, status: "조치 완료" }) });
@@ -2523,7 +2617,7 @@ document.addEventListener("click", async (e) => {
     note(`지난 공지 ${ids.length}건을 '조치 완료'로 정리했습니다.`);
     await Promise.all([loadSystems(), loadStats()]);
     loadPosts();
-  } catch (err) { alert("지난 공지 정리 실패: " + err.message); b.disabled = false; }
+  } catch (err) { tell("지난 공지 정리 실패: " + err.message); b.disabled = false; }
 });
 
 $("collect").addEventListener("click", async () => {
@@ -2534,7 +2628,7 @@ $("collect").addEventListener("click", async () => {
     note(r.skipped ? "이미 수집 중입니다." : `수집 완료 · 신규 ${r.inserted}건 / 관련 ${r.matched}건 / 메일 ${r.notified}건`);
     await loadSystems(true); await Promise.all([loadStats(), loadPosts(), health()]);
     checkNew();
-  } catch (err) { alert("수집 실패: " + err.message); }
+  } catch (err) { tell("수집 실패: " + err.message); }
   finally { b.disabled = false; b.textContent = "↻ 지금 수집"; }
 });
 
@@ -2549,6 +2643,27 @@ function noteUndo(text, onUndo) {
   $("toasts").appendChild(el);
   setTimeout(() => el.remove(), 8000);
 }
+// 확인·알림 창. 첫 줄은 제목, 나머지는 설명. input을 주면 입력한 글자(취소는 null), 아니면 true/false
+let askQueue = Promise.resolve();
+function ask(msg, opt = {}) {
+  const show = () => new Promise(done => {
+    const m = $("askModal"), [title, ...body] = String(msg).split("\n").filter(Boolean), typed = opt.input != null;
+    $("askTitle").textContent = title || "확인";
+    $("askBody").textContent = body.join("\n"); $("askBody").hidden = !body.length;
+    $("askInput").hidden = !typed; $("askInput").value = opt.input ?? "";
+    $("askCancel").hidden = !!opt.only;
+    $("askOk").textContent = opt.ok || "확인"; $("askOk").className = opt.danger ? "danger-fill" : "";
+    let yes = false;
+    $("askOk").onclick = () => { yes = true; m.close(); };
+    $("askCancel").onclick = () => m.close();
+    $("askInput").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("askOk").click(); } };
+    m.addEventListener("close", () => done(typed ? (yes ? $("askInput").value : null) : yes), { once: true });
+    m.showModal();
+    (typed ? $("askInput") : opt.danger ? $("askCancel") : $("askOk")).focus();
+  });
+  return (askQueue = askQueue.then(show, show));
+}
+const tell = (msg) => { ask(String(msg).replace(/^([^:\n]{2,30} 실패|[^:\n]{2,30}못했습니다): /, "$1\n"), { only: true }); };
 function note(text) {
   const el = document.createElement("div");
   el.className = "toast info";
@@ -2637,29 +2752,40 @@ document.addEventListener("scroll", hideTip, true);
 document.addEventListener("click", hideTip, true);
 window.addEventListener("resize", hideTip);
 
-/* ───────── 가이드 ───────── */
+/* ───────── 사용 안내 (처음 한 번, 이후 왼쪽 아래 '사용 안내') ───────── */
 const GUIDE = "sw-guide-hidden";
-if (localStorage.getItem(GUIDE) === "1") $("guide").hidden = true;
-$("guideClose").addEventListener("click", () => { $("guide").hidden = true; localStorage.setItem(GUIDE, "1"); });
+function openHelp() {
+  localStorage.setItem(GUIDE, "1");
+  $("helpMore").open = false;
+  $("helpOk").textContent = (data || []).length ? "확인했어요" : "시스템 등록하기";
+  if (!$("helpModal").open) $("helpModal").showModal();
+  $("helpModal").scrollTop = 0;
+}
+$("help").addEventListener("click", openHelp);
+$("helpClose").addEventListener("click", () => $("helpModal").close());
+$("helpOk").addEventListener("click", () => { $("helpModal").close(); if (!(data || []).length) showTab("systems"); });
 /* ───────── 보안 주의사항 (첫 실행 때 한 번, 이후 사용 안내에서) ───────── */
 const SEC_ACK_BASE = "sw.securityAck.v1";
 // 공용 폴더 모드로 처음 열면 공용 폴더 주의사항을 다시 한 번 보여 줌
 let SEC_ACK = SEC_ACK_BASE;
 function openSecurity() {
-  const ed = appInfo?.edition || 1;
-  document.querySelectorAll("[data-sec-ed]").forEach(el => {
-    const n = Number(el.dataset.secEd);
-    el.classList.toggle("on", n === ed);
-    el.classList.toggle("off", n > ed);
-    el.querySelector(".sec-cur")?.remove();
-    if (n === ed) el.querySelector("b").insertAdjacentHTML("afterend", ` <span class="sec-cur">지금 쓰는 단계</span>`);
-  });
+  // 해당하는 사람에게만 보이는 안내: 공용 폴더 · 2단계 이상 · 3단계
+  const on = { solo: !appInfo?.shared, shared: !!appInfo?.shared, local: appInfo?.edition >= 2, hub: appInfo?.edition >= 3 };
+  document.querySelectorAll("#secModal [data-sec]").forEach(el => { el.hidden = !on[el.dataset.sec]; });
+  $("secTitle").textContent = `시작하기 전에, ${on.hub ? "네" : "세"} 가지만 지켜 주세요`;
+  $("secMore").open = false;
   if (!$("secModal").open) $("secModal").showModal();
   requestAnimationFrame(() => { $("secModal").scrollTop = 0; });
 }
-$("secOk").addEventListener("click", () => { localStorage.setItem(SEC_ACK, "1"); $("secModal").close(); });
+$("secOk").addEventListener("click", () => {
+  const first = !localStorage.getItem(SEC_ACK) && !localStorage.getItem(GUIDE);
+  localStorage.setItem(SEC_ACK, "1"); $("secModal").close();
+  if (first) openHelp(); // 처음 쓰는 사람에게는 이어서 사용 안내
+});
 // 확인 버튼으로만 닫히게 (Esc로 건너뛰지 않게 첫 실행 때만)
 $("secModal").addEventListener("cancel", (e) => { if (!localStorage.getItem(SEC_ACK)) e.preventDefault(); });
+// 브라우저는 Esc를 거듭 누르면 cancel 막기를 무시하므로 키 입력에서도 막는다
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("secModal").open && !localStorage.getItem(SEC_ACK)) e.preventDefault(); }, true);
 document.addEventListener("click", (e) => { if (e.target.closest("[data-open-sec]")) openSecurity(); });
 // 단계 정보를 받은 뒤 첫 실행이면 표시
 setTimeout(function waitEdition(tries = 0) {
@@ -2693,8 +2819,8 @@ function renderChangelog(md) {
       continue;
     }
     closeLists(0);
-    if (/^# /.test(raw)) continue;
-    if (/^## /.test(raw)) out.push(`<h4 class="cl-date">${mdInline(raw.slice(3))}</h4>`);
+    if (/^# /.test(raw) || raw.startsWith("최신 변경이 위에")) continue;
+    if (/^## /.test(raw)) { const [day, ver] = raw.slice(3).split(" · "); out.push(`<h4 class="cl-date">${mdInline(ver || day)}${ver ? `<span>${mdInline(day)}</span>` : ""}</h4>`); }
     else if (/^### /.test(raw)) out.push(`<h5>${mdInline(raw.slice(4))}</h5>`);
     else if (/^> /.test(raw)) out.push(`<p class="cl-note">${mdInline(raw.slice(2))}</p>`);
     else if (/^---\s*$/.test(raw)) out.push("<hr>");
@@ -2709,20 +2835,17 @@ async function openChangelog() {
     const md = await fetch("/api/changelog").then(r => { if (!r.ok) throw new Error(); return r.text(); });
     $("clBody").innerHTML = renderChangelog(md);
     localStorage.setItem(CL_SEEN, latestChangelogDate(md));
-    $("clDot").hidden = true;
+    $("clDot").hidden = $("clDot2").hidden = true;
   } catch { $("clBody").innerHTML = `<div class="empty">패치노트를 불러오지 못했습니다.</div>`; }
   $("clModal").showModal();
 }
 // 새 패치노트가 있으면 사이드바 버튼에 NEW 표시
 fetch("/api/changelog").then(r => r.ok ? r.text() : "").then(md => {
   const latest = latestChangelogDate(md);
-  if (latest && localStorage.getItem(CL_SEEN) !== latest) $("clDot").hidden = false;
+  if (latest && localStorage.getItem(CL_SEEN) !== latest) $("clDot").hidden = $("clDot2").hidden = false;
 }).catch(() => {});
 $("openChangelog").addEventListener("click", openChangelog);
 $("clClose").addEventListener("click", () => $("clModal").close());
-
-$("help").addEventListener("click", () => { openSecurity(); });
-$("help").addEventListener("click", () => { $("guide").hidden = false; localStorage.removeItem(GUIDE); showTab("issues"); window.scrollTo({ top: 0, behavior: "smooth" }); });
 
 /* ───────── 추가 기능: SSL 인증서 만료일 ───────── */
 var certState = { enabled: false, items: [] }; // var: 시작할 때 showTab이 먼저 불려도 됨
@@ -2761,7 +2884,7 @@ async function certCall(url, opts, done) {
 // 추가 기능: 보고서. 끄면 메뉴·빠른 찾기·사용 안내에서 모두 숨김
 function setReportOn(on) {
   reportOn = !!on;
-  $("reportTabBtn").hidden = $("guideReport").hidden = !reportOn;
+  $("reportTabBtn").hidden = !reportOn;
   if (!reportOn && location.hash === "#report") showTab("issues");
 }
 $("extraReport").addEventListener("change", async (e) => {
@@ -2794,10 +2917,10 @@ $("certList").addEventListener("click", async (e) => {
   const del = e.target.closest("[data-certdel]"), ren = e.target.closest("[data-certname]");
   if (del) {
     const c = certState.items.find(x => x.id === del.dataset.certdel);
-    if (c && confirm(`${c.name || c.host} 인증서를 목록에서 뺄까요?`)) await certCall(`/api/certs/${enc(c.id)}`, { method: "DELETE" });
+    if (c && await ask(`${c.name || c.host} 인증서를 목록에서 뺄까요?`, { ok: "빼기" })) await certCall(`/api/certs/${enc(c.id)}`, { method: "DELETE" });
   } else if (ren) {
     const c = certState.items.find(x => x.id === ren.dataset.certname);
-    const v = c && prompt("이름", c.name || "");
+    const v = c && await ask("이름 바꾸기", { ok: "저장", input: c.name || "" });
     if (v != null && c) await certCall(`/api/certs/${enc(c.id)}`, { method: "PUT", body: JSON.stringify({ name: v }) });
   }
 });

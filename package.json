@@ -1,12 +1,12 @@
 {
   "name": "security-watch",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "KISA RSS 기반 사내 보안공지 모니터링",
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check src/paths.js && node --check src/env.js && node --check src/collector.js && node --check src/matcher.js && node --check src/systems.js && node --check src/db.js && node --check src/notifier.js && node --check src/kisaParser.js && node --check src/catalog.js && node --check src/severity.js && node --check src/versions.js && node --check src/aliases.js && node --check src/names.js && node --check src/hardware.js && node --check src/summary.js && node --check src/agents.js && node --check src/edition.js && node --check src/settings.js && node --check src/secret.js && node --check src/receiver.js && node --check src/localcheck.js && node --check src/reports.js && node --check src/agentTokens.js && node --check src/msrc.js && node --check src/backup.js && node --check src/shared.js && node --check src/xlsx.js && node --check src/exportBook.js && node --check src/report.js && node --check src/docx.js && node --check src/statusFile.js && node --check src/certs.js && node --check public/app.js",
+    "check": "node --check src/server.js && node --check src/paths.js && node --check src/env.js && node --check src/collector.js && node --check src/matcher.js && node --check src/systems.js && node --check src/db.js && node --check src/notifier.js && node --check src/kisaParser.js && node --check src/catalog.js && node --check src/severity.js && node --check src/versions.js && node --check src/aliases.js && node --check src/names.js && node --check src/hardware.js && node --check src/summary.js && node --check src/agents.js && node --check src/edition.js && node --check src/settings.js && node --check src/secret.js && node --check src/receiver.js && node --check src/localcheck.js && node --check src/reports.js && node --check src/agentTokens.js && node --check src/msrc.js && node --check src/backup.js && node --check src/shared.js && node --check src/xlsx.js && node --check src/exportBook.js && node --check src/report.js && node --check src/docx.js && node --check src/statusFile.js && node --check src/certs.js && node --check src/self.js && node --check public/app.js",
     "test": "node --test",
     "build:exe": "node scripts/build-exe.mjs"
   },
@@ -17,7 +17,7 @@
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
     "node-cron": "^4.2.1",
-    "nodemailer": "^10.6.6",
+    "nodemailer": "^10.6.11",
     "rss-parser": "^3.13.0",
     "sql.js": "^1.13.0"
   },

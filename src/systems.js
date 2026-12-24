@@ -14,6 +14,18 @@ const str = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f\u0085\u2028\u20
 
 export const needsUpdate = (t) => !!str(t.targetVersion) && str(t.targetVersion) !== str(t.currentVersion);
 
+// v1.0.0까지는 이 프로그램 자신을 'sys-self' 시스템으로 목록에 넣었음. 지금은 self.js가 따로 점검하므로 읽을 때 뺌
+// (파일에서는 다음 저장 때 빠지고, 버전 기록은 write()가 지운 기술 기록으로 옮김. 사용자가 더 넣거나 이름을 바꾼 기술은 남김)
+const OLD_SELF = { "t-self-node": "Node.js", "t-self-express": "Express", "t-self-sqlite": "SQLite", "t-self-nodemailer": "Nodemailer" };
+export function withoutSelf(list) {
+  if (!Array.isArray(list)) return list;
+  return list.flatMap(s => {
+    if (s?.id !== "sys-self") return [s];
+    const techs = (s.techs || []).filter(t => !t || OLD_SELF[t.id] !== t.name);
+    return techs.length ? [{ ...s, techs }] : [];
+  });
+}
+
 export function getSystems() {
   if (!fs.existsSync(file)) {
     if (fs.existsSync(exampleFile)) {
@@ -27,7 +39,7 @@ export function getSystems() {
     }
   }
   const text = fs.readFileSync(file, "utf8");
-  const list = JSON.parse(text);
+  const list = withoutSelf(JSON.parse(text));
   remember(text);
   return list;
 }
@@ -307,26 +319,6 @@ function unackPostsRaw(systemId, techId, postIds) {
   return removed;
 }
 
-// 'Security Watch' 기본 시스템(sys-self)이 있으면 실행 중인 Node.js / SQLite 버전을 자동 반영
-function syncSelfRuntimeRaw({ nodeVersion = process.versions.node, sqliteVersion = "" } = {}) {
-  const list = getSystems();
-  const self = list.find(s => s.id === "sys-self");
-  if (!self) return false;
-  let changed = false;
-  for (const t of self.techs || []) {
-    if (t.id === "t-self-node" && nodeVersion && t.currentVersion !== nodeVersion) {
-      t.currentVersion = nodeVersion;
-      changed = true;
-    }
-    if (t.id === "t-self-sqlite" && sqliteVersion && t.currentVersion !== sqliteVersion) {
-      t.currentVersion = sqliteVersion;
-      changed = true;
-    }
-  }
-  if (changed) write(list);
-  return changed;
-}
-
 // 읽고-고치고-쓰는 작업은 잠금 안에서 (공용 폴더에서 다른 PC와 동시에 저장해도 서로 덮어쓰지 않게)
 const locked = (fn) => (...args) => withLock(() => fn(...args));
 export const replaceSystems = locked(replaceSystemsRaw);
@@ -343,4 +335,4 @@ export const unackPosts = (systemId, techId, postIds) => {
     .some(t => (!techId || t.id === techId) && [...ids].some(id => t.acks?.[id]));
   return any || systemId ? withLock(() => unackPostsRaw(systemId, techId, postIds)) : {};
 };
-export const syncSelfRuntime = locked(syncSelfRuntimeRaw);
+

@@ -5,12 +5,12 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import sea from "node:sea";
-import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, getSavedRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
+import { initDb, saveDb, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, getSavedRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
 import { matchTechnologies, techMatches, keywords, effectiveTech } from "./matcher.js";
 import { isVendorName, isVendorOnly, isCommonProduct } from "./names.js";
 import { autoAliases, baseName } from "./aliases.js";
 import { hardwareOf, hardwareNote } from "./hardware.js";
-import { getSystems, getDeletedHistory, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions, isDay, confirmName } from "./systems.js";
+import { getSystems, getDeletedHistory, saveSystemsMerged, lastSystemsRev, systemsRev, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions, isDay, confirmName } from "./systems.js";
 import { collectKisa, backfillKisa } from "./collector.js";
 import { getTechCatalog, refreshCatalogIfOld, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
@@ -29,6 +29,7 @@ import { sharedMode, actor, pcId, withLock, LockBusyError } from "./shared.js";
 import { sendAlert } from "./notifier.js";
 import { buildBackup, backupSummary, restoreBackup, applyPendingStates, autoBackup, listBackupFiles, backupDir } from "./backup.js";
 import { certInfo, certWatchOn, certAlertRows, checkAll, addCert, updateCert, removeCert, setCertWatch, setupCerts } from "./certs.js";
+import { selfCheck, selfAlertRow } from "./self.js";
 import "../public/version-guide.js"; // globalThis.pickVersion / versionGuideFor (화면과 같은 버전 변환 규칙)
 
 const app = express();
@@ -480,6 +481,7 @@ app.get("/api/health", (_req, res) => res.json({
 // 공용 모드 화면 자동 새로 고침용: 데이터(DB·시스템 목록)가 바뀌면 값이 바뀜
 function dataRevNow() { return `${getDataRev()}:${systemsRev()}`; }
 app.get("/api/rev", (_req, res) => res.json({ rev: dataRevNow() }));
+app.get("/api/self", (_req, res) => res.json(selfCheck())); // 이 프로그램 자신 점검
 app.get("/api/stats", (_req, res) => res.json(buildStats()));
 app.get("/api/alerts/tray", (_req, res) => {
   const sevMap = { critical: "긴급", high: "높음", medium: "중간", low: "낮음" };
@@ -500,6 +502,8 @@ app.get("/api/alerts/tray", (_req, res) => {
   // 열: id, 심각도, 기술, 제목, 시스템, 할 일 (예전 트레이는 앞 4열만 씀)
   const lines = [...byPost.values()].map(x => [x.id, x.sev, [...x.techs].join(", "), x.title, short(x.systems), short(x.todo)].map(clean).join("\t"));
   for (const c of certAlertRows()) lines.push([c.id, c.sev, c.techs, c.title, c.systems, c.todo].map(clean).join("\t"));
+  const self = selfAlertRow();
+  if (self) lines.push([self.id, self.sev, self.techs, self.title, self.systems, self.todo].map(clean).join("\t"));
   res.type("text/plain; charset=utf-8").send(lines.join("\n"));
 });
 // 추가 기능: SSL 인증서 만료일 (켠 PC에서만)
@@ -831,7 +835,6 @@ async function start() {
     if (status >= 500) console.warn(`[API] ${req.method} ${req.path} 실패:`, err.message);
     res.status(status).json({ error: err.type === "entity.too.large" ? "보낸 내용이 너무 큽니다." : err.type ? "요청 형식이 올바르지 않습니다." : err.message });
   });
-  if (!sharedMode) syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
   recompute();
   recomputeSeverities();
   const bootTag = Date.now().toString(36);

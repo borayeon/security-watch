@@ -945,7 +945,7 @@ namespace SecurityWatchLauncher
 
         private static string AlertLine(string[] r)
         {
-            string kind = r[0].StartsWith("cert:") ? "인증서 만료" : "신규 보안공지";
+            string kind = r[0].StartsWith("cert:") ? "인증서 만료" : r[0].StartsWith("self:") ? "프로그램 새 버전" : "신규 보안공지";
             string sev = string.IsNullOrEmpty(r[1]) ? "" : "[" + r[1] + "] ";
             string techs = string.IsNullOrEmpty(r[2]) ? "" : r[2] + " — ";
             return sev + kind + " · " + techs + r[3];
