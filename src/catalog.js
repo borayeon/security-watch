@@ -4,6 +4,7 @@ import { listPosts } from "./db.js";
 import { decodeEntities } from "./kisaParser.js";
 import { appHome, writeFileAtomic } from "./paths.js";
 import { ALIAS_HINTS } from "./aliases.js";
+import { isCommonProduct, isVendorName } from "./names.js";
 
 const catalogFile = process.env.CATALOG_FILE
   ? path.resolve(process.env.CATALOG_FILE)
@@ -17,8 +18,6 @@ const SKIP_PRODUCTS = new Set([
 function suggestAliases(name) {
   const low = name.toLowerCase();
   const out = new Set(ALIAS_HINTS[low] || []);
-  const first = low.split(/\s+/)[0];
-  if (first && first.length >= 3 && first !== low) out.add(first);
   const nodot = low.replace(/\./g, "");
   if (nodot.length >= 3 && nodot !== low) out.add(nodot);
   return [...out];
@@ -55,8 +54,15 @@ function loadArchive() {
   catch { return { syncedAt: "", items: [] }; }
 }
 
-export function hasArchive() {
-  return fs.existsSync(catalogFile);
+// 추천 목록이 없거나 일주일이 지났으면 저절로 새로 받음 (실패하면 6시간 뒤 다시)
+let lastTry = 0;
+export async function refreshCatalogIfOld(now = Date.now()) {
+  let age = Infinity;
+  try { age = now - fs.statSync(catalogFile).mtimeMs; } catch {}
+  if (age < 7 * 86400000 || now - lastTry < 6 * 3600000) return false;
+  lastTry = now;
+  await syncKisaCatalog(15);
+  return true;
 }
 
 export async function syncKisaCatalog(pages = 15) {
@@ -88,6 +94,9 @@ export async function syncKisaCatalog(pages = 15) {
       break;
     }
   }
+  if (!seen.size) throw new Error("KISA 게시판에서 공지 목록을 읽지 못했습니다.");
+  // 이번에 못 읽은 지난 공지는 남겨 둠
+  for (const it of loadArchive().items || []) if (seen.size < 2000 && !seen.has(it.nttId)) seen.set(it.nttId, it);
   const payload = { syncedAt: new Date().toISOString(), items: [...seen.values()] };
   writeFileAtomic(catalogFile, JSON.stringify(payload, null, 2), "utf8");
   return payload;
@@ -149,7 +158,8 @@ function collectCatalogMap({ includeCommon = false } = {}) {
       const prod = normalizeProduct(v.product);
       if (!prod) continue;
       upsert(prod, {
-        aliases: vendor && vendor.toLowerCase() !== prod.toLowerCase() ? [vendor.toLowerCase()] : [],
+        // 회사 이름을 키워드로 넣으면 그 회사의 모든 공지와 일치하므로, 'Host'처럼 제품 이름만으로 알 수 없을 때만
+        aliases: isVendorName(vendor) && (isCommonProduct(prod.toLowerCase()) || prod.length < 3) ? [vendor.toLowerCase()] : [],
         latestFixed: v.fixed || "",
         advisoryLink: p.link,
         postTitle: p.title,

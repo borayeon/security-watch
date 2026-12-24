@@ -336,16 +336,23 @@ export function updateStatus(id, status, actionDate, save = true) {
   return { status: nextStatus, action_date: nextDate };
 }
 
+// 여러 건을 한 번에 씀. 도중에 실패하면 되돌려서 다음 저장까지 막히지 않게 함
+function inTransaction(fn) {
+  db.run("BEGIN");
+  try { fn(); db.run("COMMIT"); }
+  catch (err) { try { db.run("ROLLBACK"); } catch {} throw err; }
+}
+
 // 기술 목록이 바뀌면 저장된 모든 공지의 매칭 결과를 다시 계산
 export function recomputeMatches(matchFn) {
-  const rows = db.exec("SELECT id, title, content FROM posts")[0]?.values || [];
-  db.run("BEGIN");
-  for (const [id, title, content] of rows) {
-    const m = matchFn(title, content);
-    mut("UPDATE posts SET matched_technologies = ?, relevance = ? WHERE id = ?",
-      [JSON.stringify(m), m.length ? "matched" : "unmatched", id]);
-  }
-  db.run("COMMIT");
+  // 계산을 모두 마친 뒤에 저장을 시작함 (계산 중 오류로 저장이 반쯤 열린 채 멈추지 않게)
+  const rows = (db.exec("SELECT id, title, content FROM posts")[0]?.values || []).map(([id, title, content]) => [id, matchFn(title, content)]);
+  inTransaction(() => {
+    for (const [id, m] of rows) {
+      mut("UPDATE posts SET matched_technologies = ?, relevance = ? WHERE id = ?",
+        [JSON.stringify(m), m.length ? "matched" : "unmatched", id]);
+    }
+  });
   saveDb();
   return rows.length;
 }
@@ -467,12 +474,12 @@ export function listPostsForSeverity() {
 
 export function updatePostSeverities(items = []) {
   if (!items.length) return 0;
-  db.run("BEGIN");
-  for (const it of items) {
-    mut("UPDATE posts SET severity = ?, severity_score = ?, severity_source = ?, severity_detail = ? WHERE id = ?",
-      [it.severity || "", it.score ?? null, it.source || "", it.detail || "", it.id]);
-  }
-  db.run("COMMIT");
+  inTransaction(() => {
+    for (const it of items) {
+      mut("UPDATE posts SET severity = ?, severity_score = ?, severity_source = ?, severity_detail = ? WHERE id = ?",
+        [it.severity || "", it.score ?? null, it.source || "", it.detail || "", it.id]);
+    }
+  });
   saveDb();
   return items.length;
 }

@@ -722,3 +722,173 @@ test("버전 기록: 업데이트 완료한 공지를 남기고, 지운 기술�
   assert.equal(kept[0].tech, "OpenSSL");
   assert.deepEqual(kept[0].versionLog.map(e => e.to), ["3.0.1", "3.0.2"]);
 });
+
+test("보고서: 기간·건수·메일 문안이 맞고, 확인만 남은 항목은 뺌", async () => {
+  const { buildReport, periodRange, noticeGist } = await import("../src/report.js");
+  const now = new Date(2026, 11, 24, 10);
+  assert.deepEqual(periodRange("last", now), { from: "2026-11-01", to: "2026-11-30" });
+  assert.deepEqual(periodRange("last", new Date(2027, 0, 31)), { from: "2026-12-01", to: "2026-12-31" });
+  assert.deepEqual(periodRange("month", now), { from: "2026-12-01", to: "2026-12-24" });
+  const content = "□ 설명\no Nginx에서 발생하는 SQL Injection 취약점(CVE-2026-1) [1]";
+  assert.equal(noticeGist({ content }), "SQL 삽입 취약점 해결");
+  const post = (id, verdict) => ({ id, title: `공지 ${id}`, link: "https://example.com/" + id, published_at: "2026-12-01", severity: "high", severityScore: 8, impact: { verdict } });
+  const systems = [{ id: "s1", name: "웹 <서버>", techs: [
+    { id: "a", name: "Nginx", currentVersion: "1.2", issue: true, needsUpdate: true, effectiveTarget: "1.3", targetSource: "auto", autoTargetPost: "p2", maxSeverity: "high", maxSeverityScore: 8, posts: [post("p1", "vulnerable"), post("p2", "vulnerable")],
+      history: [{ at: "2026-12-10", from: "1.1", to: "1.2", acked: ["p0"] }, { at: "2026-11-10", from: "1.0", to: "1.1" }] },
+    { id: "b", name: "Redis", currentVersion: "7", issue: true, maxSeverity: "high", maxSeverityScore: 8, posts: [post("p3", "safe")], acks: { p9: { status: "na", at: "2026-12-11", by: "manual" } } }] },
+    { id: "s2", name: "DB", techs: [] }];
+  const certs = [{ name: "", host: "a.example.com", port: 443, validTo: "2027-01-01T00:00:00Z", daysLeft: 7, level: "danger" }];
+  const r = buildReport({ systems, posts: [{ id: "p2", content, cves: [] }], certs, options: { period: "month", detail: "full", author: "홍길동" }, now });
+  assert.deepEqual(r.kpis.map(k => k.value), [1, 1, 1, 2]);
+  assert.match(r.sections[0].note, /공지 확인만 남은 1건/);
+  assert.equal(r.sections[0].rows[0][5].v, "공지 p2");
+  assert.ok(r.sections.some(s => /SSL 인증서/.test(s.title)));
+  const mail = r.mail.lines.map(l => l.t).join("\n");
+  assert.match(mail, /웹 <서버>: Nginx 1\.2 → 1\.3 업데이트 필요/);
+  assert.match(mail, /주요 내용: SQL 삽입 취약점 해결/);
+  assert.match(mail, /홍길동 드림/);
+  const one = buildReport({ systems, certs, options: { system: "s2" }, now });
+  assert.equal(one.kpis[3].value, 0);
+  assert.ok(!one.sections.some(s => /SSL/.test(s.title)));
+  const { buildDocx } = await import("../src/docx.js");
+  const buf = buildDocx(r);
+  assert.equal(buf.readUInt32LE(0), 0x04034b50);
+  assert.ok(buf.includes("word/document.xml"));
+});
+
+test("versions: 이름이 비슷한 다른 제품의 버전을 섞지 않음", async () => {
+  const { autoTargetVersion, impactVerdict, productRows } = await import("../src/versions.js");
+  const rows = (name, products, currentVersion) => productRows({ name, currentVersion }, products.map(product => ({ product }))).map(v => v.product);
+  assert.deepEqual(rows("Nginx", ["nginx", "NGINX Open Source", "NGINX Plus", "nginx-ui", "NGINX Ingress Controller", "NGINX Gateway Fabric", "NGINX Instance Manager"]), ["nginx", "NGINX Open Source", "NGINX Plus"]);
+  assert.deepEqual(rows("nginx-ui", ["NGINX Open Source", "nginx-ui"]), ["nginx-ui"]);
+  assert.deepEqual(rows("MongoDB", ["MongoDB Server", "Spring Data MongoDB"]), ["MongoDB Server"]);
+  assert.deepEqual(rows("Kafka", ["Apache Kafka", "Spring for Apache Kafka", "Splunk Connect for Kafka"]), ["Apache Kafka"]);
+  assert.deepEqual(rows("GitLab", ["GitLab CE/EE", "GitLab AI Gateway"]), ["GitLab CE/EE"]);
+  assert.deepEqual(rows("Docker", ["Docker Engine", "Docker Desktop", "Trivy (바이너리/Action/Docker)"]), ["Docker Engine"]);
+  assert.deepEqual(rows("Splunk Enterprise", ["Splunk AI Toolkit", "Splunk MCP Server app"]), []);
+  assert.deepEqual(rows("Keycloak", ["Keycloak", "Red Hat build of Keycloak"]), ["Keycloak"]);
+  assert.deepEqual(rows("Ubuntu", ["Ubuntu 24.04 LTS", "APT (Ubuntu)", "Virtual GPU Manager (XenServer, Ubuntu)"]), ["Ubuntu 24.04 LTS"]);
+  assert.deepEqual(rows("Apache", ["Apache Tomcat", "Apache HTTP Server"], "2.4.58"), ["Apache HTTP Server"]);
+  // 같은 제품의 다른 표기는 그대로
+  assert.deepEqual(rows("Jira", ["Jira Software Data Center", "Jira Service Management Data Center"]).length, 2);
+  assert.deepEqual(rows("React", ["react-server-dom-webpack"]).length, 1);
+  assert.deepEqual(rows("VMware Workstation (Windows)", ["VMware Workstation (Windows)"]).length, 1);
+  assert.deepEqual(rows("IIS", ["Microsoft IIS (Windows Server 2022, Hotpatch 포함)", "Microsoft IIS (Windows Server 2025)"]).length, 2);
+
+  const ngx = { name: "Nginx", currentVersion: "1.28.0" };
+  const ui = { id: "u", extracted_versions: [{ product: "nginx-ui", affected: "2.3.2 미만", fixed: "2.3.3" }] };
+  assert.equal(autoTargetVersion(ngx, [ui]), null);
+  assert.equal(impactVerdict(ngx, ui).verdict, "unknown");
+  assert.match(impactVerdict(ngx, ui).reason, /다른 제품\(nginx-ui\)/);
+});
+
+test("matcher: 이름이 비슷한 다른 제품만 나오는 공지는 일치로 보지 않음", () => {
+  const spring = "Spring 제품 보안 업데이트 권고\no Spring Data MongoDB에서 발생하는 취약점\n | Spring for Apache Kafka | \n4.0.6 미만";
+  assert.equal(techMatches(spring, { name: "MongoDB" }), false);
+  assert.equal(techMatches(spring, { name: "Kafka" }), false);
+  assert.equal(techMatches(spring + "\nMongoDB 8.0", { name: "MongoDB" }), true);
+  assert.equal(techMatches("MongoDB 제품 보안 업데이트 권고\n※ 제조사 이슈 트래커(JIRA)를 기준으로 작성", { name: "Jira" }), false);
+  assert.equal(techMatches("NGINX 제품 보안 업데이트 권고\nnginx-ui | 2.3.2 미만", { name: "Nginx" }), true);
+  assert.equal(techMatches("WordPress Elementor 플러그인 보안 업데이트 권고\n본문", { name: "WordPress" }), true);
+  assert.equal(techMatches("보안 업데이트 권고\nSecurity Update for SQL Server 2022", { name: "SQL Server 2022" }), true);
+});
+
+test("matcher: 회사명·한글·줄임말·띄어쓰기·버전이 붙은 이름도 같은 공지를 찾음", async () => {
+  const { productRows } = await import("../src/versions.js");
+  const cases = [
+    ["Citrix 제품 보안 업데이트 권고", "NetScaler ADC", ["Citrix NetScaler ADC", "넷스케일러", "Citrix ADC", "NetScaler ADC"]],
+    ["Apache Tomcat 보안 업데이트 권고", "Apache Tomcat", ["톰캣", "Tomcat 9", "아파치 톰캣", "ApacheTomcat"]],
+    ["MS 12월 보안 위협에 따른 정기 보안 업데이트 권고", "Microsoft SQL Server 2019 for x64-based Systems (GDR)", ["MSSQL 2019", "MS SQL Server 2019", "SQL Server 2019 Standard"]],
+    ["Fortinet 제품 보안 업데이트 권고", "FortiOS", ["Fortinet FortiOS", "FortiGate", "포티게이트"]],
+    ["Palo Alto Networks 제품 보안 업데이트 권고", "PAN-OS 11.1", ["PAN-OS", "Palo Alto PAN-OS", "PANOS"]],
+    ["Check Point 제품 보안 업데이트 권고", "Security Management Server", ["Check Point Management Server"]]
+  ];
+  for (const [title, product, names] of cases) for (const name of names) {
+    assert.equal(techMatches(title + "\n" + product + " | 1.0", { name }), true, name);
+    assert.equal(productRows({ name }, [{ product }], title).length, 1, name);
+  }
+  // 회사 이름만으로는 버전을 권하지 않고, 다른 회사의 같은 이름과 섞이지 않음
+  assert.equal(productRows({ name: "Cisco" }, [{ product: "Cisco ISE" }], "Cisco 제품 보안 업데이트 권고").length, 0);
+  assert.equal(techMatches("Palo Alto Networks 제품 보안 업데이트 권고\nPAN-OS", { name: "Juniper Networks" }), false);
+});
+
+test("versions: 뒷자리가 있는 버전도 끝까지 비교", async () => {
+  const { compareVersions, versionsIn, autoTargetVersion, impactVerdict } = await import("../src/versions.js");
+  const asc = [["14.1-73.20", "14.1-73.64"], ["11.1.4-h7", "11.1.4-h41"], ["1.1.1w", "1.1.1zk"], ["10.6p1", "10.6p2"], ["8.0 U3k", "8.0 U3m"], ["8.0 U3", "8.0 U3m"],
+    ["R81.20 Take 99", "R81.20 Jumbo Hotfix Take 174"], ["7.2.1-69057-9", "7.2.1-69057-14"], ["22.7R2.4", "22.8R2.6"], ["8u511", "8u513"], ["8.2.0-rc0", "8.2.0"],
+    ["3.3 Patch 9", "3.3 Patch 11"], ["2.90(AAHH.2)C0", "2.90(AAHH.3)C0"], ["11.0.0-M20", "11.0.0"], ["2.4.6-p15", "2.4.6-2026-jul"], ["R36 P4", "R36 P7"]];
+  for (const [a, b] of asc) { assert.equal(compareVersions(a, b), -1, a + " < " + b); assert.equal(compareVersions(b, a), 1, b + " > " + a); }
+  assert.deepEqual(versionsIn("12.2.3-12.2.15"), ["12.2.3", "12.2.15"]);
+  const post = [{ id: "p", extracted_versions: [{ product: "NetScaler ADC", affected: "14.1-73.64 미만", fixed: "14.1-73.64 이상" }, { product: "NetScaler ADC", affected: "13.1-64.43 미만", fixed: "13.1-64.43 이상" }] }];
+  assert.equal(autoTargetVersion({ name: "NetScaler ADC", currentVersion: "14.1-73.20" }, post).ver, "14.1-73.64");
+  assert.equal(autoTargetVersion({ name: "NetScaler ADC", currentVersion: "14.1-73.64" }, post).patched, true);
+  assert.equal(impactVerdict({ name: "NetScaler ADC", currentVersion: "13.1-60.1" }, post[0]).verdict, "vulnerable");
+  // 취약점마다 해결 버전이 다르면 모두 해결되는 버전, 이미 핫픽스를 적용한 버전은 해당 없음
+  const row = (product, affected, fixed) => ({ product, affected, fixed });
+  const tc = [{ id: "t", extracted_versions: [row("Apache Tomcat", "10.1.24 이상 10.1.57 이하", "10.1.58 이상"), row("Apache Tomcat", "10.1.0-M1 이상 10.1.58 이하", "10.1.59 이상")] }];
+  assert.equal(autoTargetVersion({ name: "Apache Tomcat", currentVersion: "10.1.30" }, tc).ver, "10.1.59");
+  const pan = { id: "n", extracted_versions: [row("PAN-OS", "12.1.4-h12 미만", "12.1.4-h12 이상"), row("PAN-OS", "12.1.7-h8 미만", "12.1.7-h8 이상")] };
+  assert.equal(impactVerdict({ name: "PAN-OS", currentVersion: "12.1.4-h12" }, pan).verdict, "safe");
+  assert.equal(autoTargetVersion({ name: "PAN-OS", currentVersion: "12.1.4-h3" }, [pan]).ver, "12.1.4-h12");
+  const vcf = { id: "v", extracted_versions: [row("SDDC Manager", "5.x", "5.2.5 이상")] };
+  assert.equal(impactVerdict({ name: "SDDC Manager", currentVersion: "5.2.5" }, vcf).verdict, "safe");
+  assert.equal(impactVerdict({ name: "SDDC Manager", currentVersion: "5.2.1" }, vcf).verdict, "vulnerable");
+  const sql = [{ id: "s", extracted_versions: [{ product: "Microsoft SQL Server 2022 (GDR)", affected: "", fixed: "16.0.1230.4 (KB5136059)" }] }];
+  assert.equal(autoTargetVersion({ name: "SQL Server 2019", currentVersion: "15.0.2000" }, sql), null);
+});
+
+test("달력에 없는 날짜는 받지 않고, 최근 7일은 오늘까지 7일", async () => {
+  const { isDay } = await import("../src/systems.js");
+  assert.equal(isDay("2026-12-24"), true);
+  for (const bad of ["2026-02-30", "2026-99-99", "2026-12-24x", "", null]) assert.equal(isDay(bad), false);
+  const { periodRange } = await import("../src/report.js");
+  assert.deepEqual(periodRange("7", new Date(2026, 11, 24)), { from: "2026-12-18", to: "2026-12-24" });
+});
+
+test("하드웨어 모델명: 드라이버·운영체제 공지와 이어지고, 계열이 다른 버전을 권하지 않음", async () => {
+  const { techMatches } = await import("../src/matcher.js");
+  const { impactVerdict, productRows } = await import("../src/versions.js");
+  const row = (product, affected, fixed) => ({ product, affected, fixed });
+  const title = "NVIDIA 제품 보안 업데이트 권고";
+  const extracted_versions = [
+    row("GeForce, RTX/Quadro/NVS, Tesla (Linux)", "R615 615.71.09 이전 버전", "615.71.09"),
+    row("vGPU Guest driver (Windows)", "vGPU 20.1(596.36) 이하", "vGPU 20.2(596.86)"),
+    row("GeForce (Windows)", "R610 610.60 이전 버전", "610.60"),
+    row("RTX/Quadro/NVS (Windows)", "R580 582.78 이전 버전", "582.78"),
+    row("RTX/Quadro/NVS, Tesla (Windows)", "R595 596.86 이전 버전", "596.86"),
+    row("RTX/Quadro/NVS, Tesla (Windows)", "R610 610.88 이전 버전", "610.88"),
+    row("RTX/Quadro/NVS, Tesla (Windows)", "R615 616.92 이전 버전", "616.92")
+  ];
+  const text = `${title}\n${extracted_versions.map(v => `${v.product} |\n${v.affected} |\n${v.fixed}`).join("\n")}`;
+  const t = (currentVersion, name = "NVIDIA T1000", aliases = []) => ({ name, aliases, currentVersion });
+  assert.ok(techMatches(text, t("621.47")));
+  assert.ok(techMatches(text, t("", "T1000", ["NVIDIA"])));
+  assert.ok(!techMatches(text, t("", "NVIDIA Container Toolkit")));
+  assert.ok(!techMatches("Cisco 제품 보안 업데이트 권고\nT1000", t("621.47")));
+  const v = (cur, name) => { const r = impactVerdict(t(cur, name), { id: "p", title, extracted_versions }); return `${r.verdict} ${r.fixed}`.trim(); };
+  assert.equal(v("621.47"), "safe");
+  assert.equal(v("616.92"), "safe");
+  assert.equal(v("596.90"), "safe");
+  assert.equal(v("595.30"), "vulnerable 596.86");
+  assert.equal(v("591.44"), "vulnerable 596.86");
+  assert.equal(v("610.70"), "vulnerable 610.88");
+  assert.equal(v("610.70", "GeForce RTX 3060"), "safe");
+  assert.equal(v("581.10"), "vulnerable 582.78");
+  assert.equal(v("32.0.15.9530"), "vulnerable 596.86");
+  assert.equal(v("610.57.04"), "vulnerable 615.71.09");
+  assert.equal(productRows(t("621.47"), extracted_versions, title).length, 1);
+  assert.ok(techMatches("Palo Alto Networks 제품 보안 업데이트 권고\nPAN-OS 11.1 |", t("", "PA-220")));
+  assert.ok(techMatches("Fortinet 제품 보안 업데이트 권고\nFortiOS |", t("", "FortiGate-100F")));
+  assert.ok(!techMatches("Cisco 제품 보안 업데이트 권고\nCatalyst SD-WAN Manager |", t("", "Cisco Catalyst 9300")));
+});
+test("이름 확인: 이름을 바꾸면 지워지고, 화면 저장으로는 유지됨", async () => {
+  const sys = await import("../src/systems.js");
+  const before = sys.getSystems();
+  sys.saveSystems([{ id: "s-n", name: "S", techs: [{ id: "t-n", name: "이름없는제품", currentVersion: "1.0" }] }]);
+  sys.confirmName("s-n", "t-n");
+  sys.saveSystems([{ id: "s-n", name: "S", techs: [{ id: "t-n", name: "이름없는제품", currentVersion: "1.1" }] }]);
+  assert.equal(sys.getSystems()[0].techs[0].nameOk, "이름없는제품");
+  sys.saveSystems([{ id: "s-n", name: "S", techs: [{ id: "t-n", name: "다른제품", currentVersion: "1.1" }] }]);
+  assert.equal(sys.getSystems()[0].techs[0].nameOk, undefined);
+  sys.replaceSystems(before);
+});

@@ -6,23 +6,29 @@ import crypto from "node:crypto";
 import path from "node:path";
 import sea from "node:sea";
 import { initDb, saveDb, getSqliteVersion, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, getSavedRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
-import { matchTechnologies, techMatches, keywords } from "./matcher.js";
-import { getSystems, getDeletedHistory, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions } from "./systems.js";
+import { matchTechnologies, techMatches, keywords, effectiveTech } from "./matcher.js";
+import { isVendorName, isVendorOnly, isCommonProduct } from "./names.js";
+import { autoAliases, baseName } from "./aliases.js";
+import { hardwareOf, hardwareNote } from "./hardware.js";
+import { getSystems, getDeletedHistory, saveSystemsMerged, lastSystemsRev, systemsRev, syncSelfRuntime, completeUpdate, undoUpdate, ackPosts, unackPosts, needsUpdate, applyReportedVersions, isDay, confirmName } from "./systems.js";
 import { collectKisa, backfillKisa } from "./collector.js";
-import { getTechCatalog, syncKisaCatalog, hasArchive, parseSystemText } from "./catalog.js";
+import { getTechCatalog, refreshCatalogIfOld, parseSystemText } from "./catalog.js";
 import { appHome, codeRoot, isSea } from "./paths.js";
 import { recomputeSeverities, enrichCveScores, severityRank, isEnriching } from "./severity.js";
-import { autoTargetVersion, kisaVersionExamples, impactVerdict } from "./versions.js";
+import { autoTargetVersion, kisaVersionExamples, impactVerdict, productRows, siblingProducts } from "./versions.js";
 import { summarizeOverview } from "./summary.js";
 import { buildStatusWorkbook } from "./exportBook.js";
+import { buildReport } from "./report.js";
+import { buildDocx } from "./docx.js";
 import { startStatusFile, statusFileInfo } from "./statusFile.js";
 import { sendTestMail } from "./notifier.js";
 import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agents.js";
-import { EDITION, EDITION_NAME, APP_VERSION, features } from "./edition.js";
-import { getSettings, mailPublic, saveMail, isMailSender, sharedSettingsInfo } from "./settings.js";
-import { sharedMode, actor, pcId, withLock } from "./shared.js";
+import { EDITION, EDITION_NAME, APP_VERSION, APP_BUILD, features } from "./edition.js";
+import { getSettings, updateSettings, mailPublic, saveMail, isMailSender, sharedSettingsInfo } from "./settings.js";
+import { sharedMode, actor, pcId, withLock, LockBusyError } from "./shared.js";
 import { sendAlert } from "./notifier.js";
 import { buildBackup, backupSummary, restoreBackup, applyPendingStates, autoBackup, listBackupFiles, backupDir } from "./backup.js";
+import { certInfo, certWatchOn, certAlertRows, checkAll, addCert, updateCert, removeCert, setCertWatch, setupCerts } from "./certs.js";
 import "../public/version-guide.js"; // globalThis.pickVersion / versionGuideFor (화면과 같은 버전 변환 규칙)
 
 const app = express();
@@ -55,10 +61,11 @@ function recompute() {
 }
 
 // 공지 내 추출 버전 중 해당 기술과 관련된 해결 버전 후보 고르기
-function hintForTech(tech, versions = []) {
-  const hay = (v) => String(v.product || "").toLowerCase();
-  const hits = versions.filter(v => techMatches(hay(v), tech));
-  const list = hits.length ? hits : versions;
+function hintForTech(tech, versions = [], title = "") {
+  const hits = productRows(tech, versions, title);
+  // 이 기술의 행이 없으면 다른 행을 제품명과 함께 보여 주되, 이름이 비슷한 다른 제품은 뺌
+  const others = new Set(siblingProducts(tech, versions, title));
+  const list = hits.length ? hits : versions.filter(v => !others.has(String(v.product || "").trim()));
   const out = list.map(v => {
     const ver = v.affected && v.fixed ? `${v.affected} → ${v.fixed}` : (v.fixed || v.affected);
     return `${v.product ? v.product + ": " : ""}${ver}`.trim();
@@ -66,13 +73,37 @@ function hintForTech(tech, versions = []) {
   return [...new Set(out)].slice(0, 4);
 }
 
+// 등록한 이름으로 공지를 제대로 찾을 수 있는지 (공지를 조용히 놓치고 '이상 없음'으로 보이지 않게)
+// nameCheck: 이름을 고쳐야 할 때의 안내 문구 · noNotice: 이름은 멀쩡하지만 이 이름으로 나온 공지가 아직 없음
+function nameState(t, allPosts) {
+  const fix = nameCheck(t);
+  return { nameCheck: fix, noNotice: !fix && noNoticeFor(t, allPosts), nameNote: hardwareNote(t) };
+}
+function nameCheck(t) {
+  const name = String(t.name || "").trim();
+  if (!name || hardwareOf(t)) return "";
+  const own = effectiveTech(t);
+  const extra = (t.aliases || []).some(a => !isVendorName(a) && !autoAliases(name).includes(String(a).trim().toLowerCase()));
+  if (!extra && isVendorOnly(own.name)) return "회사 이름만으로는 어느 제품인지 알 수 없습니다. 제품 이름까지 적어 주세요.";
+  if (globalThis.versionGuideFor?.(name)) return ""; // 널리 쓰는 제품 이름 (Express 등)
+  if (!extra && isCommonProduct(baseName(own.name))) return "여러 제품이 쓰는 이름입니다. 회사 이름을 함께 적어 주세요.";
+  return "";
+}
+function noNoticeFor(t, allPosts) {
+  const name = String(t.name || "").trim();
+  if (!name || globalThis.versionGuideFor?.(name)) return false;
+  // 처음 실행해 지난 공지를 가져오는 중이면 아직 판단하지 않음
+  if (backfilling || allPosts.length < 200 || allPosts.some(p => techMatches(postText(p), t))) return false;
+  return true;
+}
+
 const CLOSED_LABEL = { done: "조치 완료", na: "영향 없음" };
 const postText = (p) => `${p.title}\n${p.content}`;
 
 // 이 시스템·기술에서 아직 처리하지 않은 관련 공지
 // (공지 자체가 '조치 완료/영향 없음'이거나, 이 기술에서 따로 처리한 공지는 제외)
-function openPostsFor(t, matched) {
-  return matched.filter(p => OPEN.has(p.status) && !t.acks?.[p.id] && techMatches(postText(p), t));
+function openPostsFor(t, matched, isMine = (p) => techMatches(postText(p), t)) {
+  return matched.filter(p => OPEN.has(p.status) && !t.acks?.[p.id] && isMine(p));
 }
 
 // 업데이트할 버전: 직접 지정한 값이 있으면 우선, 없으면 '미처리 관련 공지'의 해결 버전으로 자동 계산
@@ -94,14 +125,16 @@ function targetInfo(t, openPosts) {
 }
 
 // 업데이트 완료 시 정리될 공지 / 남는 공지 계산
-// 새 버전이 해결 버전 이상이거나, 공지에 이 기술의 해결 버전 정보가 없으면 정리
-// 더 높은 버전을 요구하는 공지만 남김
+// 새 버전이 해결 버전 이상이거나, 공지에 해결 버전 정보가 없으면 정리
+// 더 높은 버전을 요구하거나, 표에 다른 제품만 있어 이 업데이트로 해결됐다고 볼 수 없는 공지는 남김
 function planUpdate(t, openPosts, target) {
   const after = { ...t, currentVersion: target };
   const close = [], remain = [];
   for (const p of openPosts) {
     const r = autoTargetVersion(after, [p]);
-    (r && !r.patched ? remain : close).push(p);
+    const rows = (p.extracted_versions || []).filter(v => String(v.product || "").trim());
+    const otherOnly = !r && rows.length > 0 && !productRows(after, rows, p.title).length;
+    ((r && !r.patched) || otherOnly ? remain : close).push(p);
   }
   return { close, remain };
 }
@@ -147,7 +180,7 @@ function overview() {
   const systemsList = getSystems();
   const agents = getAgents();
   overviewRev = lastSystemsRev();
-  const key = [getDataRev(), overviewRev, localSystemId(), JSON.stringify(agents)].join("|");
+  const key = [getDataRev(), overviewRev, localSystemId(), backfilling, JSON.stringify(agents)].join("|");
   if (overviewCache.key === key && overviewCache.value) return overviewCache.value;
   const value = buildOverview(systemsList, agents);
   overviewCache = { key, value };
@@ -157,18 +190,27 @@ function buildOverview(systemsList, agents) {
   const allPosts = listPosts({ limit: 0 });
   const matched = allPosts.filter(p => p.relevance === "matched");
   const byId = new Map(matched.map(p => [p.id, p]));
+  // 같은 이름·키워드의 기술은 여러 시스템에 있어도 공지 비교를 한 번만 함 (시스템이 많을 때 저장이 느려지지 않게)
+  const known = new Map();
+  const lookup = (t) => {
+    const key = JSON.stringify([t.name, t.aliases || [], t.currentVersion || ""]); // Apache·Linux는 버전에 따라 제품이 달라짐
+    let k = known.get(key);
+    if (!k) known.set(key, k = { mine: new Set(matched.filter(p => techMatches(postText(p), t)).map(p => p.id)), versionGuide: kisaVersionExamples(t, allPosts), name: nameState(t, allPosts) });
+    return k;
+  };
   return systemsList.map(s => {
     const techs = (s.techs || []).map(t => {
-      const open = openPostsFor(t, matched);
+      const { mine, versionGuide, name } = lookup(t);
+      const open = openPostsFor(t, matched, p => mine.has(p.id));
       const related = open
         .map(({ id, title, link, published_at, first_seen_at, status, action_date, cves, extracted_versions,
           severity, severity_score, severity_source, severity_detail }) => ({
           id, title, link, published_at, status, action_date: action_date || "",
           cves: (cves || []).slice(0, 6),
-          versionHints: hintForTech(t, extracted_versions),
+          versionHints: hintForTech(t, extracted_versions, title),
           severity: severity || "", severityScore: severity_score ?? null,
           severitySource: severity_source || "", severityDetail: severity_detail || "",
-          impact: impactVerdict(t, { extracted_versions }),
+          impact: impactVerdict(t, { title, extracted_versions }),
           first_seen_at: first_seen_at || ""
         }))
         // 실제로 영향이 있는 공지(취약) → 심각도 등급 → CVSS 점수 → 최신 게시일 순으로 위로
@@ -186,7 +228,7 @@ function buildOverview(systemsList, agents) {
         id, title: byId.get(id)?.title || "(삭제된 공지)", link: byId.get(id)?.link || "", ...a
       }));
       return {
-        ...t, ...target, keywords: keywords(t), versionGuide: kisaVersionExamples(t, allPosts), needsUpdate: update, posts: related, maxSeverity, maxSeverityScore, handled,
+        ...t, ...target, keywords: keywords(t), versionGuide, ...name, nameOk: name.noNotice && t.nameOk === t.name, needsUpdate: update, posts: related, maxSeverity, maxSeverityScore, handled,
         issue: update || related.length > 0
       };
     });
@@ -242,10 +284,10 @@ app.use((req, res, next) => {
   next();
 });
 
-// 백업 가져오기만 큰 본문 허용 (처리 이력이 많으면 수 MB)
+// 백업 가져오기와 시스템 목록 저장만 큰 본문 허용 (시스템이 많으면 수 MB)
 const jsonSmall = express.json({ limit: "1mb" });
 const jsonLarge = express.json({ limit: "30mb" });
-app.use((req, res, next) => (req.path === "/api/backup/restore" ? jsonLarge : jsonSmall)(req, res, next));
+app.use((req, res, next) => (["/api/backup/restore", "/api/systems"].includes(req.path) ? jsonLarge : jsonSmall)(req, res, next));
 // 공용 폴더 모드: 요청마다 다른 PC가 저장한 최신 DB인지 확인하고,
 // 시스템 목록을 돌려줄 때는 그 목록의 판(rev)을 같이 알려 줌 (화면이 저장할 때 다시 보냄 → 동시 편집 합치기)
 let overviewRev = "";
@@ -297,6 +339,12 @@ app.get("/api/changelog", (_req, res) => {
   } catch { res.status(404).json({ error: "패치노트를 찾을 수 없습니다." }); }
 });
 
+// 인터넷이 끊겼을 때의 영문 오류를 알아볼 수 있는 말로 (원래 오류는 로그에 남음)
+function netMessage(err) {
+  const raw = `${err?.code || ""} ${err?.cause?.code || ""} ${err?.message || err}`;
+  return /ENOTFOUND|EAI_AGAIN|ECONN|ENET|EHOST|ETIMEDOUT|fetch failed|timed? ?out|aborted|socket hang up/i.test(raw)
+    ? "KISA 보호나라에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요. 연결되면 다음 주기에 저절로 다시 수집합니다." : String(err?.message || err);
+}
 let collecting = false;
 let lastError = null; // { at, message }
 // 공용 모드: 다른 PC가 수집한 새 관련 공지의 알림 메일은 메일 담당 PC가 보냄
@@ -347,7 +395,7 @@ async function runCollection({ manual = false } = {}) {
     runSeverityLookup();
     return result;
   } catch (error) {
-    lastError = { at: new Date().toISOString(), message: error.message };
+    lastError = { at: new Date().toISOString(), message: netMessage(error) };
     throw error;
   } finally { collecting = false; }
 }
@@ -411,6 +459,7 @@ function nextCollectAt(now = new Date()) {
 }
 app.get("/api/health", (_req, res) => res.json({
   version: APP_VERSION,
+  build: APP_BUILD,
   edition: EDITION,
   editionName: EDITION_NAME,
   features,
@@ -425,6 +474,7 @@ app.get("/api/health", (_req, res) => res.json({
   lastErrorAt: lastError?.at || "",
   lastError: lastError?.message || "",
   shared: sharedMode ? { on: true, user: actor(), pc: pcId(), ...sharedSettingsInfo(), lastCollectBy: getMeta("last_collect_by") || "" } : { on: false },
+  reportOn: getSettings().reportOn === true,
   rev: dataRevNow()
 }));
 // 공용 모드 화면 자동 새로 고침용: 데이터(DB·시스템 목록)가 바뀌면 값이 바뀜
@@ -448,35 +498,42 @@ app.get("/api/alerts/tray", (_req, res) => {
   const clean = (v) => String(v || "").replace(/[\t\r\n]+/g, " ").trim();
   const short = (set) => { const a = [...set]; return a.length > 2 ? `${a.slice(0, 2).join(", ")} 외 ${a.length - 2}` : a.join(", "); };
   // 열: id, 심각도, 기술, 제목, 시스템, 할 일 (예전 트레이는 앞 4열만 씀)
-  const lines = [...byPost.values()].map(x => [x.id, x.sev, [...x.techs].join(", "), x.title, short(x.systems), short(x.todo)].map(clean).join("\t"))
-;
+  const lines = [...byPost.values()].map(x => [x.id, x.sev, [...x.techs].join(", "), x.title, short(x.systems), short(x.todo)].map(clean).join("\t"));
+  for (const c of certAlertRows()) lines.push([c.id, c.sev, c.techs, c.title, c.systems, c.todo].map(clean).join("\t"));
   res.type("text/plain; charset=utf-8").send(lines.join("\n"));
+});
+// 추가 기능: SSL 인증서 만료일 (켠 PC에서만)
+const certGuard = (res) => { if (certWatchOn()) return true; res.status(403).json({ error: "인증서 만료일 기능이 꺼져 있습니다. 왼쪽 아래 '추가 기능'에서 켜 주세요." }); return false; };
+app.get("/api/certs", (_req, res) => res.json(certInfo()));
+app.put("/api/certs/enabled", (req, res) => {
+  setCertWatch(req.body?.on === true);
+  if (certWatchOn()) checkAll().catch(() => {});
+  res.json(certInfo());
+});
+app.post("/api/certs", async (req, res) => {
+  if (!certGuard(res)) return;
+  try {
+    const item = addCert(req.body?.address, req.body?.name, actor());
+    await checkAll([item.id]);
+    res.json(certInfo());
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.put("/api/certs/:id", (req, res) => {
+  if (!certGuard(res)) return;
+  try { updateCert(req.params.id, req.body?.name); res.json(certInfo()); }
+  catch (error) { res.status(404).json({ error: error.message }); }
+});
+app.delete("/api/certs/:id", (req, res) => { if (!certGuard(res)) return; removeCert(req.params.id); res.json(certInfo()); });
+app.post("/api/certs/check", async (_req, res) => {
+  if (!certGuard(res)) return;
+  try { await checkAll(); res.json(certInfo()); }
+  catch (error) { res.status(500).json({ error: error.message }); }
 });
 // 트레이가 끄기 직전에 불러, 모아 둔 변경을 바로 저장 (공용 폴더 모드는 1.5초씩 모았다가 저장하므로)
 app.post("/api/flush", (_req, res) => {
   let ok = false;
   try { ok = flushDb(); } catch {}
   res.json({ ok });
-});
-app.post("/api/refresh", (_req, res) => {
-  try {
-    if (!sharedMode) syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
-    recompute();
-    recomputeSeverities();
-    const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
-    syncPostStatus(openMatchedIds);
-    runSeverityLookup();
-    const systems = overview();
-    res.json({
-      ok: true,
-      systems,
-      stats: buildStats(systems),
-      enriching: isEnriching(),
-      refreshedAt: new Date().toISOString()
-    });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
 });
 app.get("/api/posts", (req, res) => {
   const rows = listPosts({
@@ -509,7 +566,7 @@ app.get("/api/posts", (req, res) => {
 app.patch("/api/posts/:id/status", (req, res) => {
   const { status, actionDate } = req.body || {};
   if (status !== undefined && !STATUSES.includes(status)) return res.status(400).json({ error: "허용되지 않은 상태입니다." });
-  if (actionDate !== undefined && actionDate !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(String(actionDate))) {
+  if (actionDate !== undefined && actionDate !== "" && !isDay(actionDate)) {
     return res.status(400).json({ error: "조치 일자 형식은 YYYY-MM-DD여야 합니다." });
   }
   // 다시 처리 전 상태로 바꾸면 조치 일자도 비움 (일자를 같이 보낸 경우는 그 값 사용)
@@ -529,8 +586,8 @@ app.post("/api/posts/status", (req, res) => {
     : Array.isArray(body.ids) ? body.ids.map(id => ({ id, status: body.status })) : [];
   if (!items.length || items.length > 1000) return res.status(400).json({ error: "바꿀 공지를 1~1000건 골라 주세요." });
   for (const it of items) {
-    if (!STATUSES.includes(it.status)) return res.status(400).json({ error: "허용되지 않은 상태입니다." });
-    if (it.actionDate !== undefined && it.actionDate !== "" && it.actionDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(it.actionDate))) {
+    if (!STATUSES.includes(it?.status)) return res.status(400).json({ error: "허용되지 않은 상태입니다." });
+    if (it.actionDate !== undefined && it.actionDate !== "" && it.actionDate !== null && !isDay(it.actionDate)) {
       return res.status(400).json({ error: "조치 일자 형식은 YYYY-MM-DD여야 합니다." });
     }
   }
@@ -557,7 +614,8 @@ app.get("/api/systems", (_req, res) => res.json(overview()));
 app.get("/api/version-guide", (req, res) => {
   const name = String(req.query.name || "").trim().slice(0, 80);
   if (!name) return res.json({ examples: [], kind: "", parts: 0 });
-  res.json(kisaVersionExamples({ name, aliases: [] }, listPosts({ limit: 0 })));
+  const t = { name, aliases: [] }, all = listPosts({ limit: 0 });
+  res.json({ ...kisaVersionExamples(t, all), ...nameState(t, all) });
 });
 app.put("/api/systems", (req, res) => {
   try {
@@ -576,7 +634,7 @@ app.put("/api/systems", (req, res) => {
       pendingTechBackfill.set(name, setTimeout(() => {
         pendingTechBackfill.delete(name);
         if (!techNames(getSystems()).has(name)) return;
-        queueBackfill({ keyword: name, days: 730, maxPages: 3 })
+        queueBackfill({ keyword: hardwareOf({ name })?.search || name, days: 730, maxPages: 3 })
           .catch(err => console.warn(`[BACKFILL] '${name}' 검색 실패: ${err.message}`));
       }, 20000));
     }
@@ -626,6 +684,20 @@ app.get("/api/export/xlsx", (_req, res) => {
   const name = `Security-Watch-현황-${stamp}.xlsx`;
   res.setHeader("Content-Disposition", `attachment; filename="Security-Watch-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`);
   res.type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").send(buf);
+});
+// 추가 기능: 보고서 (켠 PC에서만 메뉴가 보임)
+app.put("/api/report/enabled", (req, res) => {
+  updateSettings({ reportOn: req.body?.on === true });
+  res.json({ on: getSettings().reportOn === true });
+});
+// 보고서: 화면 미리보기·PDF 인쇄·메일 문안은 JSON, Word는 같은 내용을 파일로. 아무것도 저장하지 않음
+const makeReport = (options) => buildReport({ systems: overview(), posts: listPosts({ limit: 0 }), deleted: getDeletedHistory(), certs: certWatchOn() ? certInfo().items : null, options: options || {} });
+app.post("/api/report", (req, res) => {
+  try { res.json(makeReport(req.body)); } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post("/api/report/docx", (req, res) => {
+  try { res.type("application/vnd.openxmlformats-officedocument.wordprocessingml.document").send(buildDocx(makeReport(req.body))); }
+  catch (error) { res.status(500).json({ error: error.message }); }
 });
 app.get("/api/backup/info", (_req, res) => res.json({ dir: backupDir(), files: listBackupFiles().slice(0, 20), current: backupSummary(buildBackup()), lastAuto: getMeta("last_auto_backup_day") || "" }));
 app.post("/api/backup/restore", (req, res) => {
@@ -685,6 +757,11 @@ app.post("/api/systems/:sid/techs/:tid/undo", (req, res) => {
     res.json(overview());
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
+// 'KISA 공지 없음' 안내에서 이름이 맞다고 확인
+app.post("/api/systems/:sid/techs/:tid/name-ok", (req, res) => {
+  try { confirmName(req.params.sid, req.params.tid); res.json(overview()); }
+  catch (error) { res.status(400).json({ error: error.message }); }
+});
 // 이 시스템·기술에서만 공지 처리: { status: "done" | "na", postIds?: [...] (생략 시 미처리 공지 전체), actionDate? }
 app.post("/api/systems/:sid/techs/:tid/ack", (req, res) => {
   try {
@@ -712,11 +789,11 @@ app.post("/api/systems/:sid/techs/:tid/unack", (req, res) => {
 app.post("/api/backfill", async (req, res) => {
   const days = Math.min(365, Math.max(7, Number(req.body?.days) || 90));
   try { res.json(await queueBackfill({ days, maxPages: 40 })); }
-  catch (error) { res.status(502).json({ error: error.message }); }
+  catch (error) { console.warn("[BACKFILL]", error.message); res.status(502).json({ error: netMessage(error) }); }
 });
 app.post("/api/collect", async (_req, res) => {
   try { res.json(await runCollection({ manual: true })); }
-  catch (error) { console.error("[RSS]", error); res.status(502).json({ error: error.message }); }
+  catch (error) { console.error("[RSS]", error); res.status(502).json({ error: netMessage(error) }); }
 });
 
 // NVD에서 CVSS 점수 조회 (백그라운드, 요청 제한 때문에 천천히 진행)
@@ -729,24 +806,13 @@ app.post("/api/severity/refresh", (_req, res) => {
   res.json({ ok: true, updated });
 });
 
-let syncingCatalog = false;
 app.get("/api/catalog", (req, res) => res.json(getTechCatalog(String(req.query.q || ""))));
-app.post("/api/catalog/sync", async (_req, res) => {
-  if (syncingCatalog) return res.status(409).json({ error: "이미 추천 목록을 갱신 중입니다." });
-  syncingCatalog = true;
-  try {
-    const r = await syncKisaCatalog(15);
-    res.json({ ok: true, count: r.items.length, ...getTechCatalog("") });
-  } catch (error) {
-    res.status(502).json({ error: error.message });
-  } finally {
-    syncingCatalog = false;
-  }
-});
 app.post("/api/catalog/parse", (req, res) => {
   try { res.json(parseSystemText(req.body?.text || "")); }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
+
+const refreshCatalog = () => refreshCatalogIfOld().catch(err => console.warn("[CATALOG] 추천 목록 갱신 실패:", err.message));
 
 async function start() {
   await initDb();
@@ -758,6 +824,13 @@ async function start() {
   if (typeof __SW_EDITION__ === "undefined" || __SW_EDITION__ >= 3) {
     if (features.receiverRequested) receiver = (await import("./receiver.js")).setupReceiver(app, ctx);
   }
+  // 처리하지 못한 오류도 화면이 읽을 수 있는 JSON으로 (기본 오류 페이지는 HTML에 파일 경로까지 보임)
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status || (err instanceof LockBusyError ? 503 : 500);
+    if (status >= 500) console.warn(`[API] ${req.method} ${req.path} 실패:`, err.message);
+    res.status(status).json({ error: err.type === "entity.too.large" ? "보낸 내용이 너무 큽니다." : err.type ? "요청 형식이 올바르지 않습니다." : err.message });
+  });
   if (!sharedMode) syncSelfRuntime({ nodeVersion: process.versions.node, sqliteVersion: getSqliteVersion() });
   recompute();
   recomputeSeverities();
@@ -774,7 +847,7 @@ async function start() {
     }
   });
   const server = app.listen(port, host, () => {
-    console.log(`Security Watch v${APP_VERSION}: http://${host}:${port}`);
+    console.log(`Security Watch v${APP_VERSION}${APP_BUILD ? ` (빌드 ${APP_BUILD})` : ""}: http://${host}:${port}`);
     if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
       console.warn(`[보안] 대시보드가 ${host}에 열려 있습니다. 대시보드에는 로그인이 없으므로 ALLOWED_HOSTS에 넣은 주소로 접속하는 사람은 누구나 설정을 바꿀 수 있습니다. 다른 서버의 보고만 받으려면 HOST=127.0.0.1로 두고 3단계 보고 전용 포트(AGENT_PORT)를 쓰세요.`);
     }
@@ -787,7 +860,7 @@ async function start() {
         .then(() => setMeta("backfill_done", "true"))
         .catch(err => console.warn("[BACKFILL] 지난 공지 가져오기 실패:", err.message));
     }
-    if (!hasArchive()) syncKisaCatalog(15).catch(err => console.warn("[CATALOG] 초기 동기화 실패:", err.message));
+    refreshCatalog();
   });
   server.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
@@ -798,7 +871,9 @@ async function start() {
     process.exit(1);
   });
 
+  const certTask = setupCerts();
   const task = cron.schedule(POLL_CRON, () => {
+    refreshCatalog();
     runCollection().catch(error => console.error("[RSS] 정기 수집 실패:", error.message));
   });
 
@@ -807,6 +882,7 @@ async function start() {
     try { localTask?.stop(); } catch {}
     try { receiver?.close(); } catch {}
     try { task.stop(); } catch {}
+    try { certTask.stop(); } catch {}
     try { flushDb(); } catch {}
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();

@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const appVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+const now = new Date();
+const buildTime = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace("T", " ");
 const buildDir = path.join(root, "build");
 const distDir = path.join(root, "dist");
 
@@ -60,7 +62,8 @@ await build({
   define: {
     "import.meta.url": "_importMetaUrl",
     __SW_EDITION__: String(edition),
-    __SW_VERSION__: JSON.stringify(appVersion)
+    __SW_VERSION__: JSON.stringify(appVersion),
+    __SW_BUILD__: JSON.stringify(buildTime)
   },
   minifySyntax: true, // 단계 상수로 죽은 분기를 지워 해당 모듈 import 자체를 없앰
   logLevel: "info"
@@ -121,8 +124,9 @@ const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 const serverSha = sha(fs.readFileSync(serverExe));
 const serverDir = sha(fs.readFileSync(serverGz)).slice(0, 12);
 const serverGzLength = fs.statSync(serverGz).size;
-fs.writeFileSync(versionCs, `[assembly: System.Reflection.AssemblyVersion("${appVersion}.0")]
+fs.writeFileSync(versionCs, `\ufeff[assembly: System.Reflection.AssemblyVersion("${appVersion}.0")]
 [assembly: System.Reflection.AssemblyFileVersion("${appVersion}.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("${appVersion} (빌드 ${buildTime})")]
 [assembly: System.Reflection.AssemblyProduct("Security Watch")]
 namespace SecurityWatchLauncher { internal static class AppInfo { public const string Version = "${appVersion}"; public const string ServerSha256 = "${serverSha}"; public const string ServerDir = "${serverDir}"; public const int ServerGzLength = ${serverGzLength}; } }
 `);
@@ -138,6 +142,7 @@ execFileSync(csc, [
   "/r:System.Drawing.dll",
   path.join(root, "scripts", "TrayLauncher.cs"),
   path.join(root, "scripts", "AlertWindow.cs"),
+  path.join(root, "scripts", "TrayPin.cs"),
   versionCs
 ], { stdio: "inherit" });
 

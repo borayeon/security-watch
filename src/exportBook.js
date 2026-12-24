@@ -47,7 +47,7 @@ export function buildStatusWorkbook({ systems, posts = [], deleted = [] }) {
     const log = t.versionLog?.length ? t.versionLog : (t.history || []).map(h => ({ at: h.at, from: h.from, to: h.to, user: h.user }));
     const state = t.needsUpdate ? { v: `업데이트 필요 → ${t.effectiveTarget || "?"}`, s: ST.bad }
       : !String(t.currentVersion || "").trim() ? { v: "버전 입력 필요", s: ST.warn }
-      : t.posts?.length ? { v: "공지 확인 필요", s: ST.warn } : { v: "최신", s: ST.good };
+      : t.posts?.length ? { v: "공지 확인 필요", s: ST.warn } : t.nameCheck ? { v: "이름 확인 필요", s: ST.warn } : t.noNotice ? muted("KISA 공지 없음") : { v: "최신", s: ST.good };
     ledger.push([{ v: s.name, s: ST.bold }, t.name, t.currentVersion || muted("미입력"), state, day(localDateTime(log.at(-1)?.at || t.updatedAt))]);
     for (const e of log) if (e.to !== e.from) hist.push({ e, sys: s.name, tech: t.name, t });
   }

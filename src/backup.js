@@ -5,13 +5,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { appHome, writeFileAtomic } from "./paths.js";
-import { getSystems, getDeletedHistory, replaceSystems } from "./systems.js";
+import { getSystems, getDeletedHistory, replaceSystems, isDay } from "./systems.js";
 import { listPosts, updateStatus, saveDb, getMeta, setMeta, deleteMeta, deleteMetaPrefix, listMeta } from "./db.js";
 import { getSettings, updateSettings } from "./settings.js";
 
 export const BACKUP_FORMAT = 1;
 const STATUSES = new Set(["미확인", "확인 중", "조치 필요", "조치 완료", "영향 없음"]);
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PENDING = "pending_state:";
 export const backupDir = () => path.join(appHome, "data", "backups");
 const nttOf = (link = "") => (String(link).match(/nttId=(\d+)/i) || [])[1] || "";
@@ -60,6 +59,10 @@ function validate(b) {
   for (const [i, s] of b.systems.entries()) {
     if (!s || typeof s !== "object" || !String(s.name || "").trim()) throw new Error(`${i + 1}번째 시스템의 이름이 비어 있습니다.`);
     if (s.techs !== undefined && !Array.isArray(s.techs)) throw new Error(`[${s.name}] 기술 목록 형식이 올바르지 않습니다.`);
+    for (const [j, t] of (s.techs || []).entries()) {
+      if (!t || typeof t !== "object" || !String(t.name || "").trim()) throw new Error(`[${s.name}] ${j + 1}번째 기술의 이름이 비어 있습니다.`);
+      for (const k of ["aliases", "history", "versionLog"]) if (t[k] !== undefined && !Array.isArray(t[k])) throw new Error(`[${s.name}] ${t.name}의 기록 형식이 올바르지 않습니다.`);
+    }
   }
   if (b.postStates !== undefined && !Array.isArray(b.postStates)) throw new Error("공지 상태 형식이 올바르지 않습니다.");
 }
@@ -101,7 +104,11 @@ export function listBackupFiles() {
 export function restoreBackup(b) {
   validate(b);
   const safety = saveBackupFile("before-restore");
-  replaceSystems(b.systems, b.deletedHistory);
+  try { return { ...applyBackup(b), safety: path.basename(safety) }; }
+  catch (err) { throw new Error(`가져오기를 끝내지 못했습니다. 같은 파일을 다시 가져오거나, 가져오기 전 상태인 data/backups/${path.basename(safety)}로 되돌려 주세요. (${err.message})`); }
+}
+function applyBackup(b) {
+  replaceSystems(b.systems.map((s, i) => ({ ...s, id: String(s.id || `sys-${Date.now()}-${i}`), name: String(s.name), techs: (s.techs || []).map((t, j) => ({ ...t, id: String(t.id || `tech-${Date.now()}-${i}-${j}`), name: String(t.name) })) })), b.deletedHistory);
 
   const posts = listPosts({ limit: 0 });
   const byId = new Map(posts.map(p => [p.id, p]));
@@ -110,7 +117,7 @@ export function restoreBackup(b) {
   let applied = 0, pending = 0;
   for (const s of b.postStates || []) {
     if (!STATUSES.has(s?.status)) continue;
-    const date = DATE_RE.test(String(s.actionDate || "")) ? s.actionDate : "";
+    const date = isDay(s.actionDate) ? s.actionDate : "";
     const nttId = String(s.nttId || "").replace(/\D/g, "");
     const p = (nttId && byNtt.get(nttId)) || byId.get(String(s.id || ""));
     if (p) { updateStatus(p.id, s.status, date, false); applied++; }
@@ -128,7 +135,7 @@ export function restoreBackup(b) {
     if (next.mail) next.mail = { ...next.mail, passEnc: cur.mail?.passEnc || "" };
     updateSettings(next);
   }
-  return { ...backupSummary(b), applied, pending, safety: path.basename(safety) };
+  return { ...backupSummary(b), applied, pending };
 }
 
 // 공지가 새로 들어온 뒤 호출: 백업에서 가져왔지만 그때 없던 공지의 상태 적용

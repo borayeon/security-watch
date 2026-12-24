@@ -18,7 +18,7 @@ function crc32(buf) {
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
-function zip(files) {
+export function zip(files) {
   const parts = [], central = [];
   let offset = 0;
   const now = new Date();
@@ -54,7 +54,7 @@ function zip(files) {
 // 셀 스타일 번호 (styles.xml의 cellXfs 순서)
 export const ST = { normal: 0, header: 1, wrap: 2, title: 3, bad: 4, good: 5, link: 6, muted: 7, bold: 8, warn: 9, section: 10 };
 
-const xmlEsc = (s) => String(s)
+export const xmlEsc = (s) => String(s)
   .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
   .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function colName(i) {
@@ -76,7 +76,7 @@ function sheetXml(sheet) {
       let s = c.s ?? (sheet.header && ri === 0 ? ST.header : ST.wrap);
       if (c.link && /^https?:\/\//i.test(c.link)) { links.push({ ref, url: c.link }); s = c.s ?? ST.link; }
       if (typeof c.v === "number" && Number.isFinite(c.v)) return `<c r="${ref}" s="${s}"><v>${c.v}</v></c>`;
-      return `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(c.v)}</t></is></c>`;
+      return `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(String(c.v).slice(0, 32000))}</t></is></c>`;
     }).join("");
     return `<row r="${ri + 1}">${cells}</row>`;
   }).join("");

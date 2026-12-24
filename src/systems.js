@@ -18,10 +18,10 @@ export function getSystems() {
   if (!fs.existsSync(file)) {
     if (fs.existsSync(exampleFile)) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.copyFileSync(exampleFile, file);
+      try { fs.copyFileSync(exampleFile, file, fs.constants.COPYFILE_EXCL); } catch (err) { if (err.code !== "EEXIST") throw err; } // 잠깐 안 보였을 뿐 이미 있으면 그대로 둠
     } else if (isSea()) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, sea.getAsset("systems.example.json", "utf8"), "utf8");
+      try { fs.writeFileSync(file, sea.getAsset("systems.example.json", "utf8"), { encoding: "utf8", flag: "wx" }); } catch (err) { if (err.code !== "EEXIST") throw err; }
     } else {
       return [];
     }
@@ -135,10 +135,10 @@ function saveSystemsRaw(list) {
   if (!Array.isArray(list)) throw new Error("시스템 목록은 배열이어야 합니다.");
   const prevTechs = new Map(getSystems().flatMap(s => s.techs || []).map(t => [t.id, t]));
   const out = list.map((s, i) => {
-    const name = str(s.name);
+    const name = str(s?.name);
     if (!name) throw new Error(`${i + 1}번째 시스템의 이름이 비어 있습니다.`);
     const techs = (Array.isArray(s.techs) ? s.techs : []).map((t, j) => {
-      const techName = str(t.name);
+      const techName = str(t?.name);
       if (!techName) throw new Error(`[${name}] ${j + 1}번째 기술의 이름이 비어 있습니다.`);
       const prev = prevTechs.get(t.id) || {};
       const aliases = Array.isArray(t.aliases) ? t.aliases : String(t.aliases || "").split(",");
@@ -163,7 +163,9 @@ function saveSystemsRaw(list) {
         history,
         versionLog,
         // 시스템·기술별 공지 처리 기록 (서버에서만 변경, 화면 저장으로는 덮어쓰지 않음)
-        acks: { ...(prev.acks || {}) }
+        acks: { ...(prev.acks || {}) },
+        // 사용자가 맞다고 확인한 이름 (이름을 바꾸면 지워져 다시 판단함)
+        ...(prev.nameOk && prev.nameOk === techName && { nameOk: prev.nameOk })
       };
     });
     return { id: str(s.id) || `sys-${Date.now()}-${i}`, name, techs };
@@ -209,7 +211,13 @@ function applyReportedVersionsRaw(systemId, updates, source = "agent") {
   return applied;
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// 'YYYY-MM-DD'이면서 달력에 있는 날짜인지 (2026-02-30 같은 값은 안 됨)
+export function isDay(v) {
+  const m = String(v ?? "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
 function findTech(list, systemId, techId) {
   const tech = list.find(s => s.id === systemId)?.techs?.find(t => t.id === techId);
   if (!tech) throw new Error("기술을 찾을 수 없습니다.");
@@ -217,7 +225,7 @@ function findTech(list, systemId, techId) {
 }
 function actionAt(actionDate) {
   const raw = str(actionDate);
-  if (raw && !DATE_RE.test(raw)) throw new Error("조치 일자 형식은 YYYY-MM-DD여야 합니다.");
+  if (raw && !isDay(raw)) throw new Error("조치 일자 형식은 YYYY-MM-DD여야 합니다.");
   return raw || new Date().toISOString();
 }
 
@@ -279,6 +287,14 @@ function ackPostsRaw(systemId, techId, postIds, status, actionDate, prev = {}) {
   return ids;
 }
 
+// 'KISA 공지 없음'이 나온 기술의 이름이 맞다고 확인 (안전하다는 뜻이 아니라 같은 안내를 다시 하지 않는 것)
+function confirmNameRaw(systemId, techId) {
+  const list = getSystems();
+  const tech = findTech(list, systemId, techId);
+  tech.nameOk = tech.name;
+  write(list);
+}
+
 // 처리 취소 (techId 생략 시 모든 기술에서 해당 공지 처리 기록 제거)
 // 반환: { 공지 id: 처리 전 공지 상태 } (취소된 것만)
 function unackPostsRaw(systemId, techId, postIds) {
@@ -319,6 +335,7 @@ export const applyReportedVersions = locked(applyReportedVersionsRaw);
 export const completeUpdate = locked(completeUpdateRaw);
 export const undoUpdate = locked(undoUpdateRaw);
 export const ackPosts = locked(ackPostsRaw);
+export const confirmName = locked(confirmNameRaw);
 // 지울 처리 기록이 없으면 잠그지 않음 (공지 상태만 바꿀 때마다 불리므로)
 export const unackPosts = (systemId, techId, postIds) => {
   const ids = new Set((postIds || []).map(str).filter(Boolean));

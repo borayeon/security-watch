@@ -4,16 +4,31 @@ import os from "node:os";
 import path from "node:path";
 import { appHome, writeFileAtomic } from "./paths.js";
 import { protect, unprotect, secretBackend } from "./secret.js";
-import { sharedMode, withLock, pcId } from "./shared.js";
+import { sharedMode, withLock, pcId, sleepSync } from "./shared.js";
 
 const file = process.env.SETTINGS_FILE ? path.resolve(process.env.SETTINGS_FILE) : path.join(appHome, "data", "settings.json");
 // 공용 폴더 모드: 메일 설정(암호화한 비밀번호 포함)과 '이 PC' 설정은 PC별 로컬 파일에 따로 저장
 // (Windows 암호화(DPAPI)는 암호화한 PC·사용자만 풀 수 있어 공용 파일에 두면 다른 PC에서 못 씀)
-const LOCAL_KEYS = ["mail", "localSystemId", "localAppDir"];
+const LOCAL_KEYS = ["mail", "localSystemId", "localAppDir", "certWatch", "reportOn"]; // certWatch · reportOn: 추가 기능(인증서 만료일 · 보고서)을 이 PC에서 켰는지
 const localDir = process.env.LOCAL_DATA_DIR ? path.resolve(process.env.LOCAL_DATA_DIR)
   : path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".config"), "SecurityWatch");
 const localFile = path.join(localDir, "settings.json");
-const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return {}; } };
+// 공유 폴더에서 잠깐 읽지 못한 것을 '설정 없음'으로 보면 저장할 때 다른 값이 지워지므로, 몇 번 다시 읽음
+// 그래도 안 되면 화면에는 마지막으로 읽은 값을 쓰고, 저장하려던 것이면(strict) 저장하지 않음
+const lastGood = new Map();
+function readJson(p, strict = false) {
+  let text;
+  for (let i = 0; ; i++) {
+    try { text = fs.readFileSync(p, "utf8"); break; }
+    catch (err) {
+      if (err.code === "ENOENT") return {};
+      if (i < 4) { sleepSync(40 * (i + 1)); continue; }
+      if (strict) throw new Error(`설정 파일을 읽지 못해 저장하지 않았습니다. 잠시 후 다시 시도해 주세요. (${err.code || err.message})`);
+      return structuredClone(lastGood.get(p) || {});
+    }
+  }
+  try { const v = JSON.parse(text) || {}; lastGood.set(p, v); return structuredClone(v); } catch { return {}; }
+}
 const pick = (o, keys, keep) => Object.fromEntries(Object.entries(o).filter(([k]) => keys.includes(k) === keep));
 let localMigrated = false;
 // 처음 공용 모드로 켠 PC: 공용 파일에 있던 메일·이 PC 설정을 로컬로 옮김 (비밀번호를 풀 수 있는 PC만)
@@ -32,15 +47,15 @@ function migrateLocal() {
     console.log(`[SHARED] 메일·이 PC 설정을 이 PC 전용 파일로 옮겼습니다: ${localFile}`);
   });
 }
-function rawRead() {
-  if (!sharedMode) return readJson(file);
+function rawRead(strict) {
+  if (!sharedMode) return readJson(file, strict);
   migrateLocal();
-  return { ...pick(readJson(file), LOCAL_KEYS, false), ...pick(readJson(localFile), LOCAL_KEYS, true) };
+  return { ...pick(readJson(file, strict), LOCAL_KEYS, false), ...pick(readJson(localFile, strict), LOCAL_KEYS, true) };
 }
 // 예전 형식(비밀번호 평문 저장)을 발견하면 암호화해서 다시 저장
 let migrated = false;
-function read() {
-  const v = rawRead();
+function read(strict = false) {
+  const v = rawRead(strict);
   if (!migrated && v.mail && typeof v.mail.pass === "string") {
     migrated = true;
     try {
@@ -57,16 +72,21 @@ function write(v) {
   writeFileAtomic(localFile, JSON.stringify(pick(v, LOCAL_KEYS, true), null, 2), "utf8");
   // 공용 파일은 잠금 안에서 최신 내용을 다시 읽어 바뀐 값만 반영
   withLock(() => {
-    const cur = readJson(file);
+    const cur = readJson(file, true);
     const next = { ...pick(cur, LOCAL_KEYS, false), ...pick(v, LOCAL_KEYS, false) };
     if (JSON.stringify(next) !== JSON.stringify(cur)) writeFileAtomic(file, JSON.stringify(next, null, 2), "utf8");
   });
 }
 
 export function getSettings() { return read(); }
+// patch: 바꿀 값, 또는 지금 값을 받아 바꿀 값을 돌려주는 함수 (목록처럼 읽고 고쳐 쓰는 값은 함수로: 잠금 안에서 최신 값을 읽음)
 export function updateSettings(patch) {
-  if (!sharedMode) { const v = { ...read(), ...patch }; write(v); return v; }
-  return withLock(() => { const v = { ...read(), ...patch }; write(v); return v; });
+  return withLock(() => {
+    const cur = read(true);
+    const v = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
+    write(v);
+    return v;
+  });
 }
 
 // 공용 모드에서 알림 메일을 보내는 PC (한 대만 보내야 같은 메일이 여러 번 가지 않음)

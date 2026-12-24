@@ -22,6 +22,8 @@
       <button data-tab="issues" data-tip="조치가 필요한 시스템과 기술만 모아 봅니다."><span class="nav-ico">◆</span>이슈 현황 <span id="issueBadge" class="count"></span></button>
       <button data-tab="posts" data-tip="수집된 KISA 보호나라 보안공지 전체 목록입니다. 숫자는 아직 처리하지 않은 관련 공지 수입니다."><span class="nav-ico">▤</span>보안공지 <span id="postBadge" class="count"></span></button>
       <button data-tab="ledger" data-tip="모든 시스템의 기술과 버전을 한 표로 봅니다. 버전이 언제 어떻게 바뀌었는지 이력도 남습니다."><span class="nav-ico">☰</span>버전 대장</button>
+      <button data-tab="report" id="reportTabBtn" hidden data-tip="지금 현황으로 바로 낼 수 있는 보고서를 만듭니다. PDF·Word로 받거나 메일로 보낼 글을 복사합니다."><span class="nav-ico">▧</span>보고서</button>
+      <button data-tab="certs" id="certTabBtn" hidden data-tip="등록한 사이트의 SSL 인증서 만료일을 봅니다. 추가 기능으로 켠 PC에서만 보입니다."><span class="nav-ico">⏱</span>SSL 인증서 <span id="certBadge" class="count"></span></button>
       <div class="nav-lbl">설정</div>
       <button data-tab="systems" data-tip="시스템을 만들고 그 안에 사용 중인 기술과 버전을 기록합니다."><span class="nav-ico">⚙</span>시스템 관리</button>
     </nav>
@@ -37,6 +39,7 @@
     <div class="side-foot">
       <div class="side-btns">
         <button id="help" class="ghost light" data-tip="사용 방법 안내를 다시 봅니다.">? 사용 안내</button>
+        <button id="openExtras" class="ghost light" data-tip="필요한 사람만 켜서 쓰는 기능입니다.">추가 기능</button>
         <button id="openMail" class="ghost light" data-tip="관련 공지 알림을 받을 메일을 설정합니다.">메일 설정</button>
         <button id="openChangelog" class="ghost light" data-tip="언제 무엇이 바뀌었는지 패치노트를 봅니다.">패치노트<span id="clDot" class="cl-dot" hidden>NEW</span></button>
       </div>
@@ -52,30 +55,7 @@
       <div class="page-head">
         <div><h2>이슈 현황</h2></div>
         <div class="btns">
-          <span id="lastRefresh" class="muted refresh-time" data-tip="이슈 현황 수치를 마지막으로 갱신한 시각입니다."></span>
-          <button type="button" id="refreshIssues" class="ghost bordered" data-tip="시스템 설정·공지 매칭·CVSS 심각도를 다시 계산하고 최신 수치를 불러옵니다.">↻ 갱신</button>
-          <div class="menu">
-            <button type="button" class="secondary" data-menu data-tip="보고서 복사, 파일 내보내기, 보고서 양식 설정">보고서 · 내보내기 ▾</button>
-            <div class="menu-pop" hidden>
-              <label class="menu-field">포함 기간
-                <select id="reportDays" data-tip="복사 및 내보내기에 포함할 업데이트 완료 이력 기간입니다.">
-                  <option value="7">최근 7일</option>
-                  <option value="30" selected>최근 30일</option>
-                  <option value="90">최근 90일</option>
-                  <option value="0">전체 기간</option>
-                </select>
-              </label>
-              <div class="menu-sep">복사</div>
-              <button id="copyPrompt" class="menu-item" data-tip="작성 지시 + 현황 데이터 + 보고서 양식을 한 번에 복사합니다. ChatGPT에 붙여넣기만 하면 됩니다.">GPT 프롬프트 복사</button>
-              <button id="copyData" class="menu-item" data-tip="이슈 기술 목록과 선택 기간의 업데이트 완료 내역을 텍스트로 복사합니다.">데이터만 복사</button>
-              <div class="menu-sep">파일 저장</div>
-              <button id="expMd" class="menu-item" data-tip="조치 현황과 완료 이력을 Markdown(.md) 파일로 다운로드합니다.">Markdown (.md)</button>
-              <button id="expXlsx" class="menu-item" data-tip="조치할 것 · 버전 대장 · 업데이트 기록, 핵심만 담은 엑셀 파일을 받습니다. 같은 파일이 프로그램 폴더의 Security-Watch-현황.xlsx에도 자동으로 저장되고, 데이터가 바뀌면 새로 고쳐집니다."><b>엑셀 현황 파일 (.xlsx)</b> · 전체 한 번에</button>
-              <button id="expCsv" class="menu-item" data-tip="조치 현황과 완료 이력을 Excel용 CSV(.csv) 파일로 다운로드합니다.">Excel CSV (.csv)</button>
-              <div class="menu-sep">설정</div>
-              <button id="toggleCfg" class="menu-item" data-tip="보고서 작성자명과 템플릿 양식을 설정합니다. (이 브라우저에만 저장됨)">보고서 양식 설정</button>
-            </div>
-          </div>
+          <span id="lastRefresh" class="muted refresh-time" data-tip="1분마다, 그리고 이 창으로 돌아올 때 저절로 새로 고칩니다. KISA 공지를 바로 가져오려면 왼쪽 '지금 수집'을 누르세요."></span>
         </div>
       </div>
 
@@ -88,7 +68,7 @@
             <li>왼쪽 <a href="#systems" data-goto="systems">시스템 관리</a>에서 시스템을 만들고 <b>기술 이름과 현재 버전만</b> 등록 (CSV로 한 번에 등록 가능)</li>
             <li>이 화면에서 심각도 순으로 정리된 조치 항목 확인 (업데이트할 버전은 KISA 공지에서 자동 계산)</li>
             <li>업데이트를 마치면 <b>업데이트 완료</b>를 눌러 버전 갱신</li>
-            <li>보고가 필요하면 <b>보고서 · 내보내기</b>에서 GPT 프롬프트 복사 또는 파일 저장</li>
+            <li id="guideReport" hidden>보고가 필요하면 <b>보고서</b>에서 PDF·Word로 받거나 메일 본문 복사</li>
           </ol>
           <button type="button" class="ghost small bordered sec-link" data-open-sec>🔒 사용 전 보안 주의사항 보기</button>
         </div>
@@ -97,20 +77,6 @@
 
 
       <div id="newAlertBox" class="new-box" hidden></div>
-
-      <div id="reportCfg" class="card cfg" hidden>
-        <div class="cfg-row">
-          <strong class="cfg-title">보고서 양식 설정</strong>
-          <span class="spacer"></span>
-          <button id="tplReset" class="ghost small" data-tip="수정된 템플릿을 기본 예시 양식으로 되돌립니다.">기본 양식 복원</button>
-        </div>
-        <div class="cfg-row">
-          <label for="authorName">작성자명</label>
-          <input id="authorName" placeholder="예: 홍길동 (비워두면 [작성자명] 유지)" data-tip="보고서 인사와 서명에 자동으로 들어갈 이름입니다. 브라우저 로컬에만 저장됩니다.">
-        </div>
-        <label class="cfg-lbl" for="tplBox">보고서 양식 템플릿 (<code>[작성자명]</code> 자리에 작성자명이 자동 반영됩니다)</label>
-        <textarea id="tplBox" rows="8"></textarea>
-      </div>
 
       <div id="issues"></div>
     </section>
@@ -150,15 +116,15 @@
       <div id="bulkBar" class="bulk-bar">
         <label class="bulk-all" data-tip="지금 목록에 보이는 공지를 모두 선택"><input type="checkbox" id="pickAll"> 모두 선택</label>
         <span id="bulkCount" class="bulk-count"></span>
-        <span class="bulk-btns">
-          <button type="button" class="st-btn st-unread" data-bulk-st="미확인" disabled>미확인</button>
-          <button type="button" class="st-btn st-checking" data-bulk-st="확인 중" disabled>확인 중</button>
-          <button type="button" class="st-btn st-needed" data-bulk-st="조치 필요" disabled>조치 필요</button>
-          <button type="button" class="st-btn st-done" data-bulk-st="조치 완료" disabled>조치 완료</button>
-          <button type="button" class="st-btn st-na" data-bulk-st="영향 없음" disabled>영향 없음</button>
+        <span id="bulkBtns" class="bulk-btns" hidden>
+          <button type="button" class="st-btn st-unread" data-bulk-st="미확인">미확인</button>
+          <button type="button" class="st-btn st-checking" data-bulk-st="확인 중">확인 중</button>
+          <button type="button" class="st-btn st-needed" data-bulk-st="조치 필요">조치 필요</button>
+          <button type="button" class="st-btn st-done" data-bulk-st="조치 완료">조치 완료</button>
+          <button type="button" class="st-btn st-na" data-bulk-st="영향 없음">영향 없음</button>
         </span>
         <button type="button" id="bulkClear" class="ghost small" hidden>선택 해제</button>
-        <span id="bulkHint" class="muted bulk-hint">상태 버튼을 한 번 누르면 바로 바뀝니다 · 여러 건은 체크 후 한 번에 · 단축키 1~5 (마우스를 올린 공지)</span>
+        <span id="bulkHint" class="muted bulk-hint">체크하면 여러 건을 한 번에 바꿀 수 있습니다 · 단축키 1~5 (마우스를 올린 공지)</span>
       </div>
       <div id="relNotice" class="rel-notice" hidden></div>
       <div id="posts" class="card list"></div>
@@ -168,7 +134,15 @@
     <section id="tab-ledger" class="tab" hidden>
       <div class="page-head">
         <div><h2>버전 대장</h2><p>사내 모든 시스템의 기술·버전을 한 곳에서 봅니다. 현재 버전이 바뀔 때마다 언제, 무엇에서 무엇으로, 어떻게 바뀌었는지 자동으로 기록됩니다.</p></div>
-        <div class="btns"><button id="ledgerCsv" class="secondary" data-tip="지금 보이는 표를 CSV(엑셀)로 받습니다. 변경 이력도 함께 담깁니다.">CSV 내보내기</button></div>
+        <div class="btns">
+          <div class="menu">
+            <button type="button" id="ledgerExport" class="ghost bordered" data-menu>내보내기 ▾</button>
+            <div class="menu-pop" hidden>
+              <button type="button" id="expXlsx" class="menu-item">엑셀<small>전체 현황 · 조치할 것, 버전 대장, 업데이트 기록</small></button>
+              <button type="button" id="ledgerCsv" class="menu-item">CSV<small>지금 보이는 표만 · 검색과 필터 적용</small></button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="filter-bar card">
         <input id="ledgerSearch" placeholder="🔍 시스템 · 기술 · 버전 검색">
@@ -176,7 +150,7 @@
           <option value="all">모든 항목</option>
           <option value="update">업데이트 필요</option>
           <option value="vuln">조치할 공지 있음</option>
-          <option value="nover">버전 미입력 · 형식 확인</option>
+          <option value="nover">버전 미입력 · KISA 공지 없음</option>
           <option value="ok">이상 없음</option>
           <option value="recent">최근 30일 변경</option>
         </select>
@@ -185,39 +159,84 @@
       <div id="ledger" class="card ledger-wrap"></div>
     </section>
 
+    <!-- 보고서 -->
+    <section id="tab-report" class="tab" hidden>
+      <div class="page-head">
+        <div><h2>보고서</h2><p data-rep-for="doc">아래 미리보기 그대로 저장됩니다. 제목·요약·의견은 눌러서 고칠 수 있습니다.</p><p data-rep-for="mail" hidden>아래 글을 눌러 고친 뒤, 복사해서 메일에 붙여넣으세요.</p></div>
+        <div class="btns">
+          <button type="button" id="repPdf" data-rep-for="doc" data-tip="인쇄 창이 열리면 프린터에서 'PDF로 저장'을 고르세요. 종이로도 바로 인쇄할 수 있습니다.">PDF 저장 · 인쇄</button>
+          <button type="button" id="repDocx" class="secondary" data-rep-for="doc" data-tip="미리보기와 같은 내용을 Word 파일(.docx)로 받습니다.">Word 받기</button>
+          <button type="button" id="repMailCopy" data-rep-for="mail" data-tip="굵은 글씨와 링크까지 복사합니다. 메일 본문에 붙여넣으세요." hidden>메일 본문 복사</button>
+          <div class="menu">
+            <button type="button" class="ghost bordered" data-menu>다른 형식 ▾</button>
+            <div class="menu-pop" hidden>
+              <button id="expCsv" class="menu-item" data-tip="고른 기간·대상의 조치할 항목과 완료 이력을 표 하나로 받습니다.">CSV (고른 기간·대상)</button>
+              <div class="menu-sep">GPT</div>
+              <button id="copyPrompt" class="menu-item" data-tip="작성 지시와 현황 데이터를 복사합니다. 시스템 이름과 버전이 외부 서비스로 나가니 사내 규정을 확인하세요.">GPT 프롬프트 복사</button>
+              <button id="toggleCfg" class="menu-item">GPT용 양식 수정</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="card rep-bar">
+        <div class="rep-seg" role="group" aria-label="보고 방법">
+          <button type="button" data-rep-view="doc" class="on">문서로</button><button type="button" data-rep-view="mail">메일로</button>
+        </div>
+        <label>기간<select id="repPeriod">
+          <option value="month">이번 달</option><option value="last">지난달</option><option value="7">최근 7일</option>
+          <option value="30">최근 30일</option><option value="90">최근 90일</option><option value="all">전체 기간</option>
+        </select></label>
+        <label>대상<select id="repSystem"><option value="">전체 시스템</option></select></label>
+        <label>분량<select id="repDetail" data-tip="간단히: 항목마다 10건까지. 상세히: 모든 항목과 시스템별 현황, 공지 내용까지.">
+          <option value="brief">간단히</option><option value="full">상세히</option>
+        </select></label>
+        <label>소속<input id="repOrg" placeholder="예: 정보보안팀" maxlength="80"></label>
+        <label>작성자<input id="authorName" placeholder="예: 홍길동 연구원" maxlength="60"></label>
+      </div>
+      <div class="rep-desk"><article id="repPaper" class="paper"></article><article id="repMail" class="paper mail" hidden></article></div>
+    </section>
+
     <!-- 시스템 관리 -->
     <section id="tab-systems" class="tab" hidden>
       <div class="page-head">
-        <div><h2>시스템 관리</h2><p>기술 이름과 현재 버전만 입력하면 됩니다. 업데이트할 버전은 KISA 공지로 자동 계산되고, 변경 내용은 자동 저장됩니다.</p></div>
+        <div><h2>시스템 관리</h2><p>쓰는 기술과 현재 버전만 적으세요. 업데이트할 버전은 자동으로 계산됩니다.</p></div>
         <div class="btns">
+          <button id="saveSys" class="save-state" data-state="idle" data-tip="바꾼 내용은 자동으로 저장됩니다. 눌러서 바로 저장할 수도 있습니다.">✓ 저장됨</button>
           <div class="menu">
-            <button type="button" class="secondary" data-menu data-tip="CSV·텍스트로 여러 기술을 한 번에 등록합니다.">일괄 등록 ▾</button>
+            <button type="button" id="sysMore" class="ghost bordered" data-menu>더 보기 ▾</button>
             <div class="menu-pop" hidden>
-              <div class="menu-sep">CSV</div>
+              <div class="menu-sep">한 번에 등록</div>
               <button id="csvTemplate" class="menu-item" data-tip="시스템·기술을 엑셀에서 입력할 수 있는 CSV 양식을 받습니다. 등록된 시스템이 있으면 현재 내용이 채워집니다.">CSV 양식 받기</button>
               <button id="csvImport" class="menu-item" data-tip="작성한 CSV 파일을 불러와 시스템·기술을 일괄 등록/수정합니다. 불러오면 자동 저장됩니다.">CSV 불러오기</button>
-              <div class="menu-sep">텍스트</div>
               <button id="openImport" class="menu-item" data-tip="시스템 설명이나 GPT 응답 텍스트를 붙여넣어 기술과 버전을 자동으로 채웁니다.">텍스트 · GPT 결과로 등록</button>
-              <div class="menu-sep">추천</div>
-              <button id="syncCatalog" class="menu-item" data-tip="KISA 보안공지 과거 게시물을 조회해 기술 자동 추천 목록을 최신화합니다.">KISA 추천 목록 갱신</button>
-            </div>
-          </div>
-          <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
-          <div class="menu">
-            <button type="button" class="ghost bordered" data-menu data-tip="시스템·처리 기록·공지 상태를 파일 하나로 내보내거나 가져옵니다. PC를 옮길 때 쓰세요.">백업 ▾</button>
-            <div class="menu-pop" hidden>
+              <div class="menu-sep">백업</div>
               <button id="backupExport" class="menu-item" data-tip="시스템·기술·처리 기록, 공지별 상태와 조치일, 화면 설정을 파일 하나(.json)로 받습니다. 메일 비밀번호는 넣지 않습니다.">백업 파일 받기</button>
               <button id="backupImport" class="menu-item" data-tip="백업 파일로 지금 데이터를 바꿉니다. 바꾸기 전 데이터는 data/backups 폴더에 자동으로 저장됩니다.">백업 파일 가져오기</button>
-              <div class="menu-sep">자동 백업</div>
               <div id="backupInfo" class="menu-note muted">매일 한 번 data/backups 폴더에 자동 저장 (최근 14일)</div>
             </div>
           </div>
+          <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
           <input type="file" id="backupFile" accept=".json,application/json" hidden>
-          <button id="addSys" class="secondary" data-tip="새 시스템(서버, 클라우드, 장비 등)을 추가합니다.">+ 시스템 추가</button>
-          <button id="saveSys" class="save-state" data-state="idle" data-tip="시스템 관리의 변경 내용은 자동으로 저장됩니다. 눌러서 바로 저장할 수도 있습니다.">✓ 자동 저장됨</button>
+          <button id="addSys" data-tip="새 시스템(서버, 클라우드, 장비 등)을 추가합니다.">+ 시스템 추가</button>
         </div>
       </div>
       <div id="systems"></div>
+    </section>
+    <!-- 추가 기능: SSL 인증서 -->
+    <section id="tab-certs" class="tab" hidden>
+      <div class="page-head">
+        <div><h2>SSL 인증서 만료일</h2><p>주소만 넣으면 인증서 만료일을 읽어 옵니다. 매일 오전 9시 10분에 다시 확인하고, 만료 30일·7일·1일 전과 만료된 날에 알림 창으로 알려 드립니다.</p></div>
+        <div class="btns">
+          <button id="certCheck" class="secondary" data-tip="등록한 모든 주소의 인증서를 지금 다시 읽어 옵니다.">↻ 지금 확인</button>
+        </div>
+      </div>
+      <form id="certForm" class="card cert-form" autocomplete="off">
+        <label>주소<input id="certAddr" placeholder="www.example.com 또는 10.0.0.5:8443" required></label>
+        <label>이름 (선택)<input id="certName" placeholder="예: 그룹웨어"></label>
+        <button type="submit" class="done">+ 추가</button>
+      </form>
+      <div id="certList" class="card ledger-wrap"></div>
+      <p class="muted small-note">인증서 목록은 데이터를 함께 쓰는 사람과 같이 보지만, 화면과 알림은 이 기능을 켠 PC에만 나옵니다. 사내 인증서·자체 서명 인증서도 만료일은 읽습니다.</p>
     </section>
   </main>
 </div>
@@ -385,6 +404,26 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <button type="button" id="mailTest" class="ghost bordered">저장 후 테스트 메일</button>
       <button type="button" id="mailSave" class="done">저장</button>
     </div>
+  </dialog>
+  <dialog id="reportCfg" class="modal wide">
+    <div class="modal-head">
+      <h3>GPT용 양식</h3>
+      <button type="button" id="cfgClose" class="ghost small">닫기 ×</button>
+    </div>
+    <p class="muted">'GPT 프롬프트 복사'에 예시로 들어가는 양식입니다. <code>[작성자명]</code> 자리에 작성자가 들어갑니다.</p>
+    <textarea id="tplBox" rows="16"></textarea>
+    <div class="modal-btns"><button type="button" id="tplReset" class="ghost small">기본 양식 복원</button></div>
+  </dialog>
+  <dialog id="extrasModal" class="modal">
+    <div class="modal-head">
+      <h3>추가 기능</h3>
+      <button type="button" id="extrasClose" class="ghost small">닫기 ×</button>
+    </div>
+    <p class="muted">필요한 사람만 켜서 쓰는 기능입니다. 켜고 끄는 것은 이 PC에만 적용됩니다.</p>
+    <label class="extra-item"><input type="checkbox" id="extraReport">
+      <span><b>보고서</b><br><span class="muted">현황을 PDF·Word·메일로 만들어 줍니다.</span></span></label>
+    <label class="extra-item"><input type="checkbox" id="extraCert">
+      <span><b>SSL 인증서 만료일</b><br><span class="muted">만료일을 보여 주고 만료 전에 알려 줍니다.</span></span></label>
   </dialog>
   <dialog id="clModal" class="modal wide">
     <div class="modal-head">

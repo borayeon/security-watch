@@ -18,7 +18,7 @@ root.VERSION_GUIDES = [
   { keys: ["nginx"], cmd: "nginx -v", ps: "nginx -v", sh: "nginx -v", pick: "nginx/([\\d.]+)", ex: "1.26.0", note: "NGINX Plus는 R36 대신 37.0.8.1 같은 숫자 버전으로 입력" },
   { keys: ["apache tomcat", "tomcat"], cmd: "bin/version.sh (version.bat)", ps: "& \"$env:CATALINA_HOME\\bin\\version.bat\"", sh: "sh \"$CATALINA_HOME/bin/version.sh\"", pick: "Server number:\\s*([\\d.]+)", parts: 3, ex: "9.0.98" },
   { keys: ["apache http server", "httpd"], cmd: "httpd -v (apachectl -v)", ps: "httpd -v", sh: "httpd -v 2>/dev/null || apache2 -v", pick: "Apache/([\\d.]+)", ex: "2.4.62" },
-  { keys: ["openssl"], cmd: "openssl version", ps: "openssl version", sh: "openssl version", pick: "OpenSSL ([\\d.]+)", ex: "3.0.15", note: "1.1.1w처럼 끝 글자가 있으면 숫자 부분만 비교됨" },
+  { keys: ["openssl"], cmd: "openssl version", ps: "openssl version", sh: "openssl version", pick: "OpenSSL (\\d+\\.\\d+\\.\\d+[a-z]{0,2})", ex: "3.0.15", note: "1.1.1w처럼 끝 글자가 있으면 글자까지 입력" },
   { keys: ["php"], cmd: "php -v", ps: "php -v", sh: "php -v", pick: "PHP ([\\d.]+)", ex: "8.3.14" },
   { keys: ["python", "파이썬"], cmd: "python --version", ps: "python --version", sh: "python3 --version", pick: "Python ([\\d.]+)", ex: "3.11.9", note: "3.11이 아니라 끝자리까지 입력" },
   { keys: ["java", "jdk", "jre", "openjdk"], cmd: "java -version", ps: "java -version", sh: "java -version", pick: "version \"([\\d._]+)", ex: "17.0.13", note: "Java 8은 1.8.0_431 대신 8u431 → KISA 표기(1.8.0)와 맞춰 1.8.0.431로 입력" },
@@ -32,8 +32,9 @@ root.VERSION_GUIDES = [
   { keys: ["sql server", "mssql"], cmd: "SELECT @@VERSION;", ps: "sqlcmd -h -1 -Q \"SET NOCOUNT ON; SELECT SERVERPROPERTY('ProductVersion')\"", ex: "16.0.4165.4", note: "연도(2022)가 아니라 빌드 번호로 입력" },
   { keys: ["exchange"], cmd: "Get-ExchangeServer | fl AdminDisplayVersion", ps: "(Get-Command ExSetup.exe).FileVersionInfo.ProductVersion", ex: "15.2.1544.14" },
   { keys: ["chrome", "크롬"], cmd: "chrome://version", ps: "(Get-Item \"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\").VersionInfo.ProductVersion", sh: "google-chrome --version", ex: "131.0.6778.86" },
+  { keys: ["geforce", "quadro", "rtx", "gtx", "nvidia t1000", "nvidia t400", "nvidia t600", "nvidia t1200", "nvidia t2000", "nvidia 그래픽 드라이버", "nvidia 드라이버", "엔비디아 드라이버", "엔비디아 그래픽 드라이버", "nvidia driver", "nvidia gpu driver", "nvidia graphics driver", "nvidia display driver"], cmd: "nvidia-smi", ps: "nvidia-smi --query-gpu=driver_version --format=csv,noheader", sh: "nvidia-smi --query-gpu=driver_version --format=csv,noheader", pick: "(\\d{3}\\.\\d+(?:\\.\\d+)?)", ex: "616.92" },
   { keys: ["fortios", "fortigate", "fortinet"], cmd: "get system status", ex: "7.4.5" },
-  { keys: ["pan-os", "palo alto"], cmd: "show system info", ex: "10.2.12" },
+  { keys: ["pan-os", "palo alto"], cmd: "show system info", ex: "10.2.12-h6", note: "뒤의 -h6(핫픽스)까지 입력" },
   { keys: ["gitlab"], cmd: "관리자 > 도움말 또는 /help", sh: "cat /opt/gitlab/embedded/service/gitlab-rails/VERSION", ex: "17.5.2" },
   { keys: ["jenkins"], cmd: "화면 오른쪽 아래 버전", ex: "2.479.2" },
   { keys: ["spring"], cmd: "pom.xml / build.gradle의 의존성 버전", ex: "6.1.14" },
@@ -67,6 +68,7 @@ root.pickVersion = function (guide, raw) {
   if (!m && /error|not recognized|not found|no such file|cannot find|denied|is not|찾을 수 없/i.test(txt)) return "";
   if (!m) m = (txt.match(/\d+(?:\.\d+)+/) || [])[0] || null;
   if (!m) return "";
+  if (/[a-z]/i.test(m)) return m; // OpenSSL 1.1.1w처럼 글자까지 비교하는 버전
   let parts = m.split(".").filter(x => x !== "").map(Number);
   if (guide?.parts) parts = parts.slice(0, guide.parts);
   return parts.join(".");

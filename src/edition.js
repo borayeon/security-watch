@@ -14,6 +14,8 @@ import path from "node:path";
 import { codeRoot } from "./paths.js";
 export const APP_VERSION = typeof __SW_VERSION__ !== "undefined" ? __SW_VERSION__
   : (() => { try { return JSON.parse(fs.readFileSync(path.join(codeRoot, "package.json"), "utf8")).version; } catch { return ""; } })();
+// 빌드 시각: 공개 전 시험판은 번호가 같으므로 어느 빌드인지 이것으로 구별 (소스로 실행하면 빈 값)
+export const APP_BUILD = typeof __SW_BUILD__ !== "undefined" ? __SW_BUILD__ : "";
 export const EDITION_NAME = { 1: "단독", 2: "사이트별", 3: "중앙 수집" }[EDITION];
 
 const on = (v) => ["on", "true", "1", "yes"].includes(String(v || "").trim().toLowerCase());

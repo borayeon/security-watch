@@ -1,12 +1,88 @@
-import { techMatches, keywords } from "./matcher.js";
-import { GENERIC_KEYWORDS } from "./aliases.js";
+import { techMatches, keywords, hit, lookups, startsCell, effectiveTech } from "./matcher.js";
+import { GENERIC_KEYWORDS, autoAliases, baseName } from "./aliases.js";
+import { isVendorName, isVendorOnly } from "./names.js";
+import { hardwareOf, gpuRows, gpuVersion } from "./hardware.js";
 
-// 버전 문자열 처리: "1.26.3", "16.5", "v2.4.62", "17.0.1-1" 등
-const VER_RE = /\bv?(\d+(?:\.\d+){1,3})(?:[-_.]?[a-z]*\d*)?\b/gi;
+// 비교에 쓰는 현재 버전 (NVIDIA 드라이버는 장치 관리자 표기 32.0.15.9636도 596.36으로)
+const currentOf = (tech) => parseVersion(hardwareOf(tech)?.gpu ? gpuVersion(tech.currentVersion) : tech?.currentVersion);
+
+// 버전 문자열 처리: "1.26.3", "v2.4.62"뿐 아니라 제품마다 다른 뒷자리도 숫자로 읽음 (뒷자리를 버리면 취약한 버전이 '조치됨'으로 보임)
+//   14.1-73.64(NetScaler) · 11.1.4-h41(PAN-OS) · 1.1.1zk(OpenSSL) · 10.6p2(OpenSSH) · 8.0 U3m(VMware) · R81.20 Take 174(Check Point)
+//   7.2.1-69057-14(DSM) · 22.8R2.6(Ivanti) · R36 P7(NGINX Plus) · 8u513(Java) · 2.90(AAHH.3)C0(Zyxel) · 8.2.0-rc0(정식판보다 낮음)
+const MAIN = /(?<![\w.])v?(r|x(?!64|86))?(\d+(?:\.\d+)*)/iy;
+const PRE = /(?:[-_. ]?(?=rc|cr|beta|alpha|preview)|-(?=m\d))(rc|cr|m|beta|alpha|preview)[-.]?(\d+)(?![a-z\d])/iy;
+const PRE_RANK = { rc: -1, cr: -1, m: -2, beta: -3, alpha: -4, preview: -4 };
+const WORD = /(?:[-_+. ]?(?:jumbo hotfix take|hotfix|take|update|patch|build|esm|ubuntu|bn|sp|su|pl|cu)[-_ ]?|[-_ ]?[up]|[-_]?[hrb])(\d+(?:\.\d+)*)/iy;
+const NUM = /[-_](\d+(?:\.\d+)*)(?![\d]*[a-z]{3})/iy;
+const PAREN = /\([a-z]+\.(\d+)\)(?:c\d+)?/iy;
+const LETTERS = /(?!x|ce|ee|gb|mb)([a-z]{1,2})(?![a-z\d])/iy;
+const MONTH = /-(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?![a-z])/iy; // Adobe 2.4.6-2026-jul
+const HUGE = 1e6; // 이보다 큰 숫자는 빌드 고유 번호라 비교에 쓰지 않음 (예: ESXi-9.0.2.0200-25953133)
+
+function normalizeVersionText(text) {
+  return String(text ?? "")
+    .replace(/CVE-\d{4}-\d+/gi, " ")
+    .replace(/\(?\bKB\s?\d+\)?/gi, " ")
+    .replace(/(?<!\d)20\d{2}-\d{1,2}-\d{1,2}(?!\d)|(?<![\d.])20\d{2}\.\d{1,2}\.\d{1,2}(?![\d.])/g, " ")
+    .replace(/\besxi?(\d)(\d)u(\d+)([a-z]?)/gi, "$1.$2 U$3$4")
+    .replace(/\besxi?-(?=\d)/gi, "")
+    .replace(/\b1\.8\.0[_.](\d+)(?:-b\d+)?/g, "8u$1"); // Java 8: 1.8.0_431 = 8u431
+}
+// 위치 at에서 시작하는 버전 하나: { text, arr, end } 또는 null
+function readVersion(src, at) {
+  const take = (re, pos) => { re.lastIndex = pos; return re.exec(src); };
+  const m = take(MAIN, at);
+  if (!m) return null;
+  let arr = m[2].split(".").map(Number);
+  const mainLen = arr.length;
+  let end = at + m[0].length;
+  for (let i = 0; i < 6; i++) {
+    let x;
+    if ((x = take(PRE, end))) {
+      arr.push(PRE_RANK[x[1].toLowerCase()], Number(x[2]));
+      end += x[0].length;
+      break;
+    }
+    if ((x = take(WORD, end)) || (x = take(NUM, end))) {
+      const nums = x[1].split(".").map(Number);
+      // '12.2.3-12.2.15'처럼 범위를 적은 것은 뒷자리가 아님
+      if (i === 0 && /^[-_]\d/.test(x[0]) && nums.length > 1 && nums[0] === arr[0]) break;
+      if (nums.some(n => n >= HUGE)) break;
+      if (i === 0 && (nums[0] >= 10000 || /take/i.test(x[0]))) while (arr.length < (nums[0] >= 10000 ? 3 : 2)) arr.push(0);
+      arr = arr.concat(nums);
+      end += x[0].length;
+      continue;
+    }
+    if ((x = take(MONTH, end))) { arr.push("janfebmaraprmayjunjulaugsepoctnovdec".indexOf(x[1].toLowerCase()) / 3 + 1); end += x[0].length; break; }
+    if ((x = take(PAREN, end))) { arr.push(Number(x[1])); end += x[0].length; break; }
+    if ((x = take(LETTERS, end))) {
+      arr.push([...x[1].toLowerCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 96, 0));
+      end += x[0].length;
+      continue;
+    }
+    break;
+  }
+  return { text: src.slice(at, end).replace(/^v/i, "").trim(), arr, end, mainLen, plain: arr.length === mainLen && mainLen === 1 && !m[1] };
+}
+function readVersions(text) {
+  const src = normalizeVersionText(text);
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    if (!/[\dvrx]/i.test(src[i])) continue;
+    const r = readVersion(src, i);
+    if (r) { out.push({ ...r, at: i, src }); i = r.end - 1; }
+  }
+  return out;
+}
 
 export function parseVersion(s) {
-  const m = String(s ?? "").match(/\d+(?:\.\d+)*/);
-  return m ? m[0].split(".").map(Number) : null;
+  const src = normalizeVersionText(s);
+  const first = src.search(/\d/);
+  if (first < 0) return null;
+  const all = readVersions(s);
+  if (all.length) return all[0].arr;
+  const m = src.match(/\d+(?:\.\d+)*/);
+  return m[0].split(".").map(Number);
 }
 
 export function compareVersions(a, b) {
@@ -19,12 +95,9 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-// "1.26.3, 1.27.4 이상" 같은 해결 버전 칸에서 버전 후보만 뽑기 (날짜·CVE 번호 제외)
+// "1.26.3, 1.27.4 이상" 같은 해결 버전 칸에서 버전 후보만 뽑기 (날짜·CVE·KB 번호, 숫자 하나뿐인 것은 제외)
 export function versionsIn(text) {
-  const out = [];
-  const src = String(text ?? "").replace(/CVE-\d{4}-\d+/gi, " ").replace(/\d{4}[.-]\d{1,2}[.-]\d{1,2}/g, " ");
-  for (const m of src.matchAll(VER_RE)) out.push(m[1]);
-  return [...new Set(out)];
+  return [...new Set(readVersions(text).filter(r => !r.plain).map(r => r.text))];
 }
 
 function isYearVersion(arr) {
@@ -52,8 +125,28 @@ function isCompatibleVersion(cur, cand) {
 // (예: .NET Framework에 'microsoft' 키워드가 있으면 'Microsoft SQL Server 2017' 행의 빌드 번호를 권하게 됨)
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function specificHit(tech, product) {
-  return keywords(tech).some(k => !GENERIC_KEYWORDS.has(k) &&
-    new RegExp(`(^|[^a-z0-9])${reEsc(k)}(?=$|[^a-z0-9])`).test(product));
+  return keywords(tech).some(k => !GENERIC_KEYWORDS.has(k) && hit(k, product, true));
+}
+// 여러 제품을 만드는 이름만 적었을 때 뜻하는 대표 제품
+// ('Apache 2.4.58'에 Tomcat 버전을, 'Spring 6.1'에 Spring Security 버전을 권하지 않음)
+function mainProduct(tech) {
+  const name = baseName(tech?.name);
+  const cur = parseVersion(tech?.currentVersion);
+  if (/^(?:spring|스프링)$/.test(name)) return "spring framework";
+  // 'Linux 6.6.103'처럼 커널 버전을 적은 경우만 (배포판 버전 '8.9', '7.9.2009'는 커널과 비교하면 안 됨)
+  if (/^(?:linux|리눅스|kernel|커널)$/.test(name) && cur?.length >= 3 && cur[0] <= 7 && cur[2] < 1000) return "linux kernel";
+  if (!/^(?:apache|아파치)(?:\s*(?:web server|웹\s?서버))?$/.test(name.replace(/\s+2(?:\.\d+)*$/, ""))) return "";
+  return (cur?.[0] ?? 2) <= 2 ? "apache http server" : "apache tomcat";
+}
+// 이름은 들어 있지만 다른 제품인 행의 제품명 (예: Nginx → nginx-ui)
+export function siblingProducts(tech, rows = [], title = "") {
+  if (isVendorOnly(tech?.name) || hardwareOf(tech)?.gpu) return [];
+  const list = lookups(tech, title, productText(rows)).filter(x => !x.cellOnly).map(x => x.tech);
+  const names = [...new Set(list.flatMap(t => keywords(t)))].filter(k => !GENERIC_KEYWORDS.has(k))
+    .map(k => new RegExp(`(^|[^a-z0-9])${reEsc(k)}(?=$|[^a-z0-9])`));
+  const own = new Set(productRows(tech, rows, title));
+  return [...new Set(rows.filter(v => !own.has(v) && !list.some(t => specificHit(t, String(v.product || "").trim().toLowerCase())) &&
+    names.some(re => re.test(String(v.product || "").toLowerCase()))).map(v => String(v.product).trim()))];
 }
 // 기술 이름에서 에디션 단어를 뺀 핵심 이름 (Windows 11 Pro → windows 11, Windows Server 2025 Datacenter → windows server 2025)
 const EDITION_WORD = /\s+(pro|professional|enterprise|home|education|standard|datacenter|essentials|ltsc|core)$/;
@@ -69,20 +162,62 @@ function onlyInQualifier(tech, prod) {
   const head = prod.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
   return !(head && techMatches(head, tech) && specificHit(tech, head));
 }
-function productRows(tech, rows) {
+const ENVIRONMENT = /^(?:windows|linux|ubuntu|debian|centos|rhel|red hat|android|ios|ipados|macos|docker|kubernetes|vmware|esxi|vsphere|synology|dsm)(?:$|\s+(?:vsphere|esxi?|server|kernel|dsm|\d)[^()]*$)/;
+const MS_PRODUCT = /^(?:microsoft|ms|windows|iis|\.net)(?![a-z])/;
+const productText = (rows) => rows.map(r => String(r.product || "").toLowerCase()).join("\n");
+// title: 공지 제목. 등록한 이름의 행이 없으면 회사명을 뗀 이름, 다른 표기 순으로 찾음
+export function productRows(tech, rows, title = "") {
+  if (!rows.length) return [];
+  if (hardwareOf(tech)?.gpu) return gpuRows(tech, rows);
+  const own = effectiveTech(tech);
+  if (isVendorOnly(own?.name)) {
+    // 회사 이름만으로는 어느 제품인지 알 수 없음 → 사용자가 키워드에 제품 이름을 적었을 때만 그 제품으로
+    const auto = new Set(autoAliases(own.name));
+    const mine = (own.aliases || []).map(x => String(x).trim().toLowerCase()).filter(x => x && !auto.has(x) && !isVendorName(x) && !GENERIC_KEYWORDS.has(x));
+    return mine.length ? productRows({ ...own, name: mine[0], aliases: mine.slice(1) }, rows, title) : [];
+  }
+  const direct = rowsByName(own, rows);
+  if (direct.length || mainProduct(own)) return direct;
+  for (const x of lookups(own, title, productText(rows))) {
+    let found;
+    if (x.cellOnly) {
+      found = rows.filter(r => startsCell(x.tech.name, r.product));
+      const exact = found.filter(r => String(r.product).trim().toLowerCase().startsWith(x.tech.name));
+      if (exact.length) found = exact;
+    } else found = rowsByName(x.tech, rows);
+    if (found.length) return found;
+  }
+  return [];
+}
+function rowsByName(tech, rows) {
+  const main = mainProduct(tech);
+  if (main) return rows.filter(v => hit(main, String(v.product || "").trim().toLowerCase(), true));
   const core = coreName(tech);
   const coreRe = core ? new RegExp(`(^|[^a-z0-9])${reEsc(core)}(?=$|[^a-z0-9])`) : null;
   const hits = rows.filter(v => {
     const prod = String(v.product || "").trim().toLowerCase();
     if (!prod || !techMatches(prod, tech) || !specificHit(tech, prod)) return false;
     // 괄호 안에서만 걸렸으면 괄호 안에 기술의 정확한 이름(에디션 제외)이 있을 때만 사용
-    return !onlyInQualifier(tech, prod) || (coreRe && coreRe.test(prod));
+    // 단, 괄호 안이 지원 환경(OS·컨테이너 등)이면 Microsoft 제품 표에서만 사용 (예: 'Quick Support (Android)', 'APT (Ubuntu)'는 다른 제품)
+    return !onlyInQualifier(tech, prod) || (coreRe && coreRe.test(prod) && (!ENVIRONMENT.test(core) || MS_PRODUCT.test(prod)));
   });
+  // 제품명으로 적힌 행이 있으면 괄호 안에만 나오는 행은 뺌 (OpenSSH에 'Alpine Linux 3.19 (openssh)' 패키지 버전을 권하지 않음)
+  const inHead = hits.filter(v => !onlyInQualifier(tech, String(v.product || "").trim().toLowerCase()));
+  if (inHead.length && inHead.length < hits.length) hits.splice(0, hits.length, ...inHead);
   // MS 표의 Hotpatch 행은 Hotpatch를 쓰는 서버용 빌드: 일반 행이 있으면 기술 이름에 hotpatch가 없을 때 뺌
   const wantsHotpatch = keywords(tech).some(k => /hotpatch/.test(k)) || /hotpatch/i.test(String(tech?.name || ""));
   if (!wantsHotpatch) {
-    const isHot = (v) => /hotpatch/i.test(String(v.product || "")) && !/hotpatchs*포함/i.test(String(v.product || ""));
+    const isHot = (v) => /hotpatch/i.test(String(v.product || "")) && !/hotpatch\s*포함/i.test(String(v.product || ""));
     if (hits.some(v => !isHot(v))) for (let i = hits.length - 1; i >= 0; i--) if (isHot(hits[i])) hits.splice(i, 1);
+  }
+  // 이름에 연도가 있으면 다른 연도 제품의 행은 쓰지 않음 (SQL Server 2019에 2022의 빌드를 권하지 않음)
+  const years = (s) => String(s || "").match(/(?<!\d)(?:19|20)\d{2}(?!\d)/g) || [];
+  const mine = years(tech?.name);
+  if (mine.length) {
+    for (let i = hits.length - 1; i >= 0; i--) {
+      const y = years(hits[i].product);
+      if (y.length && !y.some(x => mine.includes(x))) hits.splice(i, 1);
+    }
   }
   const name = String(tech?.name || "").trim().toLowerCase();
   if (!name) return hits;
@@ -99,15 +234,15 @@ function productRows(tech, rows) {
 // - 공지가 여러 건이면 공지별로 구한 버전 중 가장 높은 것 (16.5, 16.16 → 16.16이어야 둘 다 해결)
 // 반환: null(정보 없음) | { ver, post } | { patched: true }
 export function autoTargetVersion(tech, posts = []) {
-  const cur = parseVersion(tech.currentVersion);
+  const cur = currentOf(tech);
   const candidates = [];
   for (const p of posts) {
     const rows = p.extracted_versions || [];
     const named = rows.filter(v => String(v.product || "").trim());
-    const hits = productRows(tech, named);
+    const hits = productRows(tech, named, p.title);
     const use = hits.length ? hits : (named.length ? [] : rows);
     for (const v of use) {
-      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id, affected: v.affected, fixed: v.fixed });
+      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id, product: v.product, affected: v.affected, fixed: v.fixed });
     }
   }
   if (!candidates.length) return null;
@@ -132,26 +267,31 @@ export function autoTargetVersion(tech, posts = []) {
 export function inAffectedRange(cur, affected) {
   const txt = String(affected ?? "").trim();
   if (!txt || !cur?.length) return null;
-  const V = String.raw`v?(\d+(?:\.\d+)*)`;
-  const lo = txt.match(new RegExp(`${V}\\s*(이상|초과)`));
-  const hi = txt.match(new RegExp(`${V}\\s*(미만|이하)`));
-  const tilde = txt.match(new RegExp(`^${V}\\s*[~～]\\s*${V}$`));
-  if (tilde) {
-    const a = parseVersion(tilde[1]), b = parseVersion(tilde[2]);
-    if (!isCompatibleVersion(cur, a)) return null;
-    return compareVersions(cur, a) >= 0 && compareVersions(cur, b) <= 0;
+  if (/^(?:모든|전체)\s*버전$/.test(txt)) return true;
+  // '9.0.x.x', '5.x': 그 계열 전체 (뒤에 이상·미만이 붙으면 아래에서 범위로 처리)
+  const wild = txt.match(/^v?(\d+(?:\.\d+)*)(?:\.x)+$/i);
+  if (wild) return wild[1].split(".").every((n, i) => Number(n) === (cur[i] ?? 0));
+  const list = readVersions(txt.replace(/(\d)(?:\.x)+(?![a-z\d])/gi, "$1"));
+  const word = (r) => (r.src.slice(r.end).match(/^\s*(?:FIPS|\([^)]*\))?\s*(?:버전\s*)?(이상|초과|미만|이하|이전|이후)/i) || [])[1] || "";
+  const bounds = list.map(r => ({ v: r.arr, w: word(r) })).filter(b => b.w);
+  if (!bounds.length) {
+    if (list.length === 2 && /^\s*[~～-]\s*$/.test(list[0].src.slice(list[0].end, list[1].at)) && list[0].at === 0) {
+      if (!isCompatibleVersion(cur, list[0].arr)) return null;
+      return compareVersions(cur, list[0].arr) >= 0 && compareVersions(cur, list[1].arr) <= 0;
+    }
+    if (list.length !== 1 || list[0].at !== 0 || list[0].src.slice(list[0].end).trim()) return null;
+    // '8.0'처럼 앞자리만 적힌 행에 '8.0 U3k'를 쓰는 경우: 포함되는지 알 수 없으므로 해결 버전으로 판단
+    const only = list[0].arr;
+    if (cur.length > only.length && only.every((n, i) => n === cur[i]) && compareVersions(cur, only) !== 0) return null;
+    return compareVersions(cur, only) === 0;
   }
-  if (!lo && !hi) {
-    if (!new RegExp(`^${V}$`).test(txt)) return null;
-    return compareVersions(cur, parseVersion(txt)) === 0;
-  }
-  for (const [m, isLo] of [[lo, true], [hi, false]]) {
-    if (!m) continue;
-    const v = parseVersion(m[1]);
-    if (!isCompatibleVersion(cur, v)) return null;
-    const c = compareVersions(cur, v);
-    if (isLo && (m[2] === "이상" ? c < 0 : c <= 0)) return false;
-    if (!isLo && (m[2] === "미만" ? c >= 0 : c > 0)) return false;
+  for (const w of [["이상", "초과"], ["미만", "이하", "이전"]]) {
+    const b = bounds.find(x => w.includes(x.w));
+    if (!b) continue;
+    if (!isCompatibleVersion(cur, b.v)) return null;
+    const c = compareVersions(cur, b.v);
+    if (b.w === "이상" && c < 0 || b.w === "초과" && c <= 0) return false;
+    if (/미만|이전/.test(b.w) && c >= 0 || b.w === "이하" && c > 0) return false;
   }
   return true;
 }
@@ -159,11 +299,23 @@ export function inAffectedRange(cur, affected) {
 // 여러 행의 영향 범위 판정. 공지 표가 계열(메이저)별로 'X 미만'만 적어 둔 경우
 // (예: Node.js 22.23.4 미만 / 24.22.1 미만 / 26.12.1 미만) 다른 계열의 'X 미만' 행은 현재 버전에 적용하지 않음
 // → 22.24.0 사용 중일 때 '24.22.1 미만'을 근거로 취약하다고 하거나 24.x로 올리라고 하지 않음
-const UPPER_ONLY = /(미만|이하)/;
-function majorOf(txt) { const m = String(txt || "").match(/(\d+)(?:\.\d+)*/); return m ? Number(m[1]) : null; }
-export function rangesFor(cur, affectedList) {
-  const rs = affectedList.map(a => inAffectedRange(cur, a));
-  const majors = new Set(affectedList.flatMap(a => [...String(a || "").matchAll(/(\d+)(?:\.\d+)+/g)].map(m => Number(m[1]))));
+const UPPER_ONLY = /(미만|이하|이전)/;
+const majorOf = (txt) => parseVersion(txt)?.[0] ?? null;
+// fixedList: 같은 순서의 해결 버전 칸. '5.x'처럼 범위 없이 적힌 행은 해결 버전 이상을 쓰면 해당 없음
+export function rangesFor(cur, affectedList, fixedList = []) {
+  const rs = affectedList.map((a, i) => {
+    const r = inAffectedRange(cur, a);
+    if (r !== true || /이상|초과|미만|이하|이전/.test(String(a)) || /이후/.test(String(fixedList[i] || ""))) return r;
+    const fx = readVersions(fixedList[i]).filter(x => !x.plain && isCompatibleVersion(cur, x.arr) && x.arr[0] === cur[0]);
+    return fx.length && fx.every(x => compareVersions(cur, x.arr) >= 0) ? false : r;
+  });
+  // 핫픽스마다 'X 미만'을 적은 표(PAN-OS 12.1.4-h12 미만 / 12.1.7-h8 미만): 지금 버전의 핫픽스를 이미 적용했으면 다른 버전의 행은 해당 없음
+  const uppers = affectedList.map(a => (UPPER_ONLY.test(a) && !/(이상|초과|[~～])/.test(a) ? readVersions(a)[0] : null));
+  const sameMain = (u) => u.arr.length > u.mainLen && u.arr.slice(0, u.mainLen).every((n, k) => n === cur[k]);
+  if (cur?.length && uppers.some((u, i) => u && rs[i] === false && sameMain(u)) && !uppers.some((u, i) => u && rs[i] === true && sameMain(u))) {
+    uppers.forEach((u, i) => { if (u && rs[i] === true) rs[i] = false; });
+  }
+  const majors = new Set(affectedList.flatMap(a => readVersions(a).filter(r => !r.plain).map(r => r.arr[0])));
   if (majors.size < 2 || !cur?.length) return rs;
   return rs.map((r, i) => {
     const a = String(affectedList[i] || "");
@@ -179,7 +331,7 @@ function targetForPost(cur, candidates) {
   if (!comparable.length) return null;
   // 영향 버전 범위가 적혀 있으면 현재 버전이 들어가는 행만 사용
   // (Node.js 22.x 사용 중인데 '26.0.0 이상 26.15.1 미만'만 있는 공지 → 26.15.1을 권하지 않음)
-  const rs = rangesFor(cur, comparable.map(c => c.affected));
+  const rs = rangesFor(cur, comparable.map(c => c.affected), comparable.map(c => c.fixed));
   const ranged = comparable.map((c, i) => ({ c, r: rs[i] }));
   if (ranged.some(x => x.r === true)) comparable = ranged.filter(x => x.r === true).map(x => x.c);
   else if (ranged.every(x => x.r === false)) return { ver: "", post: "", patched: true };
@@ -188,11 +340,19 @@ function targetForPost(cur, candidates) {
   // (PostgreSQL 16.x 사용 중이면 17.x 권고 안 함, nginx 1.26.x 사용 중이면 1.27.x 권고 안 함)
   const shared = (v) => { const x = parseVersion(v); let n = 0; while (n < x.length && n < cur.length && x[n] === cur[n]) n++; return n; };
   const best = Math.max(...comparable.map(c => shared(c.ver)));
+  // 연도별로 나뉜 제품(SQL Server 2019/2022)인데 같은 계열 행이 없으면 다른 연도 제품의 버전이므로 권하지 않음
+  if (best === 0 && comparable.every(c => /(?<!\d)20\d{2}(?!\d)/.test(c.product || ""))) return null;
   const pool = best > 0 ? comparable.filter(c => shared(c.ver) === best) : comparable;
   const higher = pool.filter(c => compareVersions(c.ver, cur) > 0);
   // 해결 버전이 있지만 모두 현재 버전 이하 → 이미 조치된 상태
   if (!higher.length) return { ver: "", post: "", patched: true };
-  return pick(higher);
+  // 취약점마다 해결 버전이 다르면(10.1.58 / 10.1.59) 올린 뒤에도 남는 행이 없는 가장 낮은 버전
+  pick(higher);
+  // (같은 제품의 행끼리만: IIS처럼 OS마다 빌드가 다른 표는 서로 다른 제품)
+  return higher.find(c => {
+    const same = pool.filter(x => x.product === c.product);
+    return !rangesFor(parseVersion(c.ver), same.map(x => x.affected), same.map(x => x.fixed)).includes(true);
+  }) || higher[0];
 }
 
 // KISA 공지 표에 이 기술의 해결 버전이 어떤 형식으로 적혀 있는지 (현재 버전 입력 안내용)
@@ -209,7 +369,7 @@ export function kisaVersionExamples(tech, posts = [], max = 4) {
   const seen = new Set();
   const examples = [];
   for (const p of posts) {
-    for (const v of productRows(tech, p.extracted_versions || [])) {
+    for (const v of productRows(tech, p.extracted_versions || [], p.title)) {
       for (const ver of versionsIn(v.fixed)) {
         if (seen.has(ver)) continue;
         seen.add(ver);
@@ -235,15 +395,23 @@ export function kisaVersionExamples(tech, posts = [], max = 4) {
 //  - 현재 버전이 없거나 공지에 이 제품의 버전 정보가 없으면 확인 필요
 export function impactVerdict(tech, post) {
   const curTxt = String(tech?.currentVersion || "").trim();
-  const cur = parseVersion(curTxt);
+  const cur = currentOf(tech);
   if (!cur) return { verdict: "unknown", reason: "현재 버전이 입력되지 않았습니다.", fixed: "" };
   const rows = post?.extracted_versions || [];
   const named = rows.filter(v => String(v.product || "").trim());
-  const hits = productRows(tech, named);
+  const hits = productRows(tech, named, post?.title);
   const use = hits.length ? hits : (named.length ? [] : rows);
+  if (!use.length && isVendorOnly(tech?.name)) {
+    return { verdict: "unknown", reason: "회사 이름만 등록되어 어느 제품인지 알 수 없습니다. 원문을 확인하고, 제품 이름으로 등록해 주세요.", fixed: "" };
+  }
+  const others = use.length ? [] : siblingProducts(tech, named, post?.title);
+  if (others.length) {
+    const list = others.slice(0, 3).join(", ") + (others.length > 3 ? " 등" : "");
+    return { verdict: "unknown", reason: `다른 제품(${list})에 대한 공지입니다. 함께 쓰고 있는지 확인해 주세요.`, fixed: "" };
+  }
   if (!use.length) return { verdict: "unknown", reason: "공지에 이 제품의 영향 버전 정보가 없습니다. 원문을 확인해 주세요.", fixed: "" };
   const label = (v) => `${v.product ? v.product + " " : ""}${v.affected || ""}`.trim();
-  const rs = rangesFor(cur, use.map(v => v.affected));
+  const rs = rangesFor(cur, use.map(v => v.affected), use.map(v => v.fixed));
   const inRange = use.find((v, i) => rs[i] === true);
   if (inRange) {
     return { verdict: "vulnerable", reason: `${curTxt}은(는) 영향 범위(${label(inRange)})에 포함됩니다.`, fixed: String(inRange.fixed || "") };

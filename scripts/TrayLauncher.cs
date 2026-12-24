@@ -209,6 +209,7 @@ namespace SecurityWatchLauncher
                     Text = "Security Watch v" + AppInfo.Version + ": 시작 중",
                     Visible = true
                 };
+                TrayPin.ShowOnce(Application.ExecutablePath);
 
                 var menu = new ContextMenuStrip();
                 _statusItem = new ToolStripMenuItem("상태: 확인 중") { Enabled = false };
@@ -944,7 +945,7 @@ namespace SecurityWatchLauncher
 
         private static string AlertLine(string[] r)
         {
-            string kind = "신규 보안공지";
+            string kind = r[0].StartsWith("cert:") ? "인증서 만료" : "신규 보안공지";
             string sev = string.IsNullOrEmpty(r[1]) ? "" : "[" + r[1] + "] ";
             string techs = string.IsNullOrEmpty(r[2]) ? "" : r[2] + " — ";
             return sev + kind + " · " + techs + r[3];
