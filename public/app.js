@@ -331,17 +331,20 @@ async function openMail() {
   $("mail_secure").checked = !!m.secure;
   $("mail_pass").value = ""; $("mail_pass").placeholder = m.hasPass ? "(저장됨 · 바꿀 때만 입력)" : "앱 비밀번호";
   const state = !m.configured ? [] : m.source === "env" ? ["지금은 .env 설정으로 보내고 있습니다. 여기서 저장하면 이 설정을 씁니다."] : ["✓ 메일 알림이 켜져 있습니다."];
-  $("mailEnc").textContent = `비밀번호는 ${m.backend}로 암호화해 저장하고, 이 PC의 이 Windows 계정에서만 풀 수 있습니다.`;
+  $("mailEnc").textContent = `비밀번호와 웹훅 주소는 ${m.backend}로 암호화해 저장하고, 이 PC의 이 Windows 계정에서만 풀 수 있습니다.`;
+  $("mail_webhook").value = ""; $("mail_webhook").placeholder = m.webhookSaved ? "(저장됨 · 바꿀 때만 입력)" : "https://discord.com/api/webhooks/…";
+  $("mail_webhook_off").checked = false; $("mailHookOff").hidden = !m.webhookSaved;
+  if (m.webhook) state.push(m.webhookSaved ? "✓ Discord 알림이 켜져 있습니다." : "✓ Discord 알림이 .env 설정으로 켜져 있습니다.");
   if (m.passError) state.push("⚠ " + m.passError);
   if (m.envPlainPass) state.push("⚠ .env의 SMTP_PASS에 비밀번호가 평문으로 있습니다. 여기서 비밀번호를 저장한 뒤 .env에서 SMTP_PASS 줄을 지워 주세요.");
   $("mailState").innerHTML = state.map(x => `<div>${esc(x)}</div>`).join("");
   // 공용 폴더 모드: 알림 메일은 한 PC만 보냄
   $("mailSenderBox").hidden = !m.shared;
   if (m.shared) {
-    $("mail_sender").checked = !!m.isMailSender || (!m.mailSender && !m.configured);
-    $("mailSenderNote").textContent = m.isMailSender ? "지금 이 PC가 팀 알림 메일을 보내고 있습니다. 메일 설정(비밀번호 포함)은 이 PC에만 저장됩니다."
+    $("mail_sender").checked = !!m.isMailSender || (!m.mailSender && !m.configured && !m.webhook);
+    $("mailSenderNote").textContent = m.isMailSender ? "지금 이 PC가 팀 알림을 보내고 있습니다. 메일 설정(비밀번호 포함)은 이 PC에만 저장됩니다."
       : m.mailSender ? `지금은 ${m.mailSender} PC가 보내고 있습니다. 체크하고 저장하면 이 PC로 바뀝니다. 메일 설정은 PC마다 따로 저장됩니다.`
-      : "아직 메일을 보내는 PC가 없습니다. 저장하면 이 PC가 보냅니다. 메일 설정은 PC마다 따로 저장됩니다.";
+      : "아직 알림을 보내는 PC가 없습니다. 저장하면 이 PC가 보냅니다. 메일 설정은 PC마다 따로 저장됩니다.";
   }
   const known = Object.entries(MAIL_PRESETS).find(([, v]) => v[0] === m.host)?.[0];
   markPreset(known || (m.host ? "custom" : ""));
@@ -387,6 +390,7 @@ function mailReady() {
 function mailForm() {
   return { host: $("mail_host").value, port: $("mail_port").value, secure: $("mail_secure").checked, user: $("mail_user").value,
     pass: $("mail_pass").value, from: $("mail_from").value || $("mail_user").value, to: $("mail_to").value,
+    webhook: $("mail_webhook").value, webhookOff: $("mail_webhook_off").checked,
     ...($("mailSenderBox").hidden ? {} : { sendFromHere: $("mail_sender").checked }) };
 }
 $("openMail").addEventListener("click", () => openMail().catch(err => tell(err.message)));
@@ -400,9 +404,9 @@ $("mailTest").addEventListener("click", async () => {
   if (!mailReady()) return;
   try {
     await api("/api/settings/mail", { method: "PUT", body: JSON.stringify(mailForm()) });
-    $("mailState").textContent = "테스트 메일을 보내는 중…";
-    await api("/api/settings/mail/test", { method: "POST", body: "{}" });
-    $("mailState").textContent = "✓ 테스트 메일을 보냈습니다. 받은편지함(또는 스팸함)을 확인하세요.";
+    $("mailState").textContent = "테스트 알림을 보내는 중…";
+    const { sent } = await api("/api/settings/mail/test", { method: "POST", body: "{}" });
+    $("mailState").textContent = `✓ 테스트 알림을 보냈습니다 (${sent.join(", ")}).${sent.includes("메일") ? " 메일은 스팸함도 확인하세요." : ""}`;
   } catch (err) {
     $("mailState").textContent = /\b53[45]\b|EAUTH|Invalid login/i.test(err.message)
       ? "✗ 로그인하지 못했습니다. 계정과 앱 비밀번호, 위 안내를 다시 확인해 주세요. (" + err.message.slice(0, 160) + ")" : "✗ 실패: " + err.message;

@@ -21,7 +21,7 @@ import { buildStatusWorkbook } from "./exportBook.js";
 import { buildReport } from "./report.js";
 import { buildDocx } from "./docx.js";
 import { startStatusFile, statusFileInfo } from "./statusFile.js";
-import { sendTestMail } from "./notifier.js";
+import { sendTestAlert } from "./notifier.js";
 import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agents.js";
 import { EDITION, EDITION_NAME, APP_VERSION, APP_BUILD, features } from "./edition.js";
 import { getSettings, updateSettings, mailPublic, saveMail, isMailSender, sharedSettingsInfo } from "./settings.js";
@@ -700,13 +700,13 @@ app.post("/api/backup/restore", (req, res) => {
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
-// 1단계: 메일 설정 (앱 화면에서)
+// 1단계: 메일·웹훅 설정 (앱 화면에서)
 app.get("/api/settings/mail", (_req, res) => res.json(mailPublic()));
 app.put("/api/settings/mail", (req, res) => {
   try { const saved = saveMail(req.body || {}); resetAlertRetry(); res.json(saved); } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post("/api/settings/mail/test", async (_req, res) => {
-  try { await sendTestMail(); res.json({ ok: true }); } catch (error) { res.status(400).json({ error: error.message }); }
+  try { res.json({ ok: true, sent: await sendTestAlert() }); } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
 function techOf(sid, tid) {
@@ -869,7 +869,7 @@ async function start() {
 
   // 보낼 알림이 있을 때만 일함 (없으면 메모리에서 목록만 확인)
   const alertTimer = setInterval(() => {
-    sendPendingAlerts().catch(err => console.error("[MAIL] 알림 처리 실패:", err.message));
+    sendPendingAlerts().catch(err => console.error("[ALERT] 알림 처리 실패:", err.message));
   }, Number(process.env.ALERT_TICK_MS) || 30000);
 
   const shutdown = () => {

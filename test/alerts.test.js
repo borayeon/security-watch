@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -114,4 +115,84 @@ test("alerts: 이미 처리한 공지와 사흘이 지난 알림은 보내지 �
   post("old"); queueAlert("old");
   assert.equal(await sendPendingAlerts(now + 4 * 24 * 60 * MIN), 0);
   assert.deepEqual(waiting(), []);
+});
+
+/* 웹훅: PR #1(reikop)의 시험을 대기열 방식에 맞춤 */
+const cards = [];
+let hookStatus = 204;
+const hook = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", d => { body += d; });
+  req.on("end", () => { cards.push({ path: req.url, ...JSON.parse(body) }); res.writeHead(req.url === "/bad" ? 500 : hookStatus).end(); });
+});
+await new Promise(r => hook.listen(0, "127.0.0.1", r));
+test.after(() => hook.close());
+const hookUrl = (p) => `http://127.0.0.1:${hook.address().port}${p}`;
+const mailOff = { host: "", user: "", from: "", to: "" };
+
+test("webhook: 주소는 암호화해 저장하고 화면·백업에 넣지 않음, 잘못된 주소는 거절", async () => {
+  const { mailPublic, webhookUrls } = await import("../src/settings.js");
+  const { buildBackup } = await import("../src/backup.js");
+  for (const bad of ["discord.com/api/webhooks/1/TOKEN", "http://example.com/TOKEN", "file:///TOKEN"]) {
+    assert.throws(() => saveMail({ ...mailOff, webhook: bad }), e => /https/.test(e.message) && !e.message.includes("TOKEN"));
+  }
+  saveMail({ ...mailOff, webhook: hookUrl("/TOKEN") });
+  assert.deepEqual(webhookUrls(), [hookUrl("/TOKEN")]);
+  assert.ok(!fs.readFileSync(path.join(tmpDir, "data", "settings.json"), "utf8").includes("TOKEN"));
+  assert.equal(mailPublic().webhook, true);
+  assert.ok(!JSON.stringify(mailPublic()).includes("TOKEN"));
+  assert.equal(JSON.stringify(buildBackup()).includes("webhook"), false);
+  saveMail(mailOff);
+  assert.equal(mailPublic().webhook, true, "칸을 비워 저장하면 그대로 둠");
+});
+
+test("webhook: 메일 없이도 카드를 보내고, 시스템 이름과 지금 버전은 넣지 않음", async () => {
+  post("w1", { title: "PHP 보안 업데이트 권고", link: "https://www.boho.or.kr/x", content: "CVSS 9.8", cves: [],
+    extractedVersions: [{ product: "PHP", affected: "8.3.38 미만", fixed: "8.3.38 이상" }] });
+  queueAlert("w1");
+  assert.equal(await sendPendingAlerts(), 1);
+  assert.equal(cards.length, 1);
+  const card = cards[0].embeds[0];
+  assert.match(card.title, /PHP 보안 업데이트 권고/);
+  assert.equal(card.url, "https://www.boho.or.kr/x");
+  assert.equal(card.fields.find(f => f.name === "관련 기술").value, "- PHP: 8.3.38 이상으로 업데이트");
+  assert.ok(!/예시 서버|8\.3\.20/.test(JSON.stringify(cards[0])));
+  assert.equal(await sendPendingAlerts(), 0, "한 번만 보냄");
+});
+
+test("webhook: 실패해도 메일은 한 번만 가고, 웹훅만 다시 보냄", async () => {
+  saveMail({ host: "127.0.0.1", port: smtp.address().port, user: "a@example.com", pass: "x", from: "a@example.com", to: "b@example.com" });
+  const now = Date.now(), m = mails.length, c = cards.length;
+  post("w2"); queueAlert("w2");
+  hookStatus = 500;
+  assert.equal(await sendPendingAlerts(now), 1);
+  assert.equal(await sendPendingAlerts(now + MIN), 0);
+  hookStatus = 204;
+  assert.equal(await sendPendingAlerts(now + 6 * MIN), 1);
+  assert.equal(mails.length, m + 1);
+  assert.equal(cards.length, c + 2);
+  // 거꾸로 메일이 실패해도 웹훅은 바로 감
+  post("w3"); queueAlert("w3");
+  reject = true;
+  assert.equal(await sendPendingAlerts(now), 1);
+  reject = false;
+  assert.equal(cards.length, c + 3);
+  resetAlertRetry();
+  assert.equal(await sendPendingAlerts(now), 1);
+  assert.equal(mails.length, m + 2);
+  assert.equal(cards.length, c + 3);
+});
+
+test("webhook: 여러 곳 중 실패한 곳에만 다시 보내고, 끄면 보내지 않음", async () => {
+  const now = Date.now();
+  saveMail({ ...mailOff, webhook: `${hookUrl("/a")}, ${hookUrl("/bad")}` });
+  cards.length = 0;
+  post("w4"); queueAlert("w4");
+  assert.equal(await sendPendingAlerts(now), 0);
+  assert.equal(await sendPendingAlerts(now + 6 * MIN), 0);
+  assert.deepEqual(cards.map(x => x.path), ["/a", "/bad", "/bad"]);
+  saveMail({ ...mailOff, webhookOff: true });
+  post("w5"); queueAlert("w5");
+  assert.equal(await sendPendingAlerts(now + 60 * MIN), 0);
+  assert.equal(cards.length, 3);
 });

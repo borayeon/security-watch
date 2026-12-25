@@ -1,7 +1,8 @@
+import crypto from "node:crypto";
 import nodemailer from "nodemailer";
 import { computeSeverity, severityLabel } from "./severity.js";
 import { getCveScores } from "./db.js";
-import { mailConfig, mailConfigured } from "./settings.js";
+import { mailConfig, mailConfigured, webhookConfigured, webhookUrls } from "./settings.js";
 import { getSystems } from "./systems.js";
 import { impactVerdict, autoTargetVersion } from "./versions.js";
 
@@ -13,11 +14,21 @@ function transport() {
 const recipients = () => mailConfig().to.split(",").map(x => x.trim()).filter(Boolean);
 const sender = () => mailConfig().from;
 
-export async function sendTestMail() {
-  if (!mailConfigured()) throw new Error("SMTP 서버, 보내는 사람, 받는 사람을 먼저 입력해 주세요.");
+async function sendTestMail() {
   await transport().sendMail({ from: sender(), to: recipients(), subject: "[Security Watch] 테스트 메일",
     text: "Security Watch 메일 설정이 정상입니다. 관련 KISA 공지 알림이 이 주소로 발송됩니다." });
-  return true;
+}
+// 설정한 곳(메일, 웹훅)에 모두 테스트 알림을 보내고, 실패한 곳을 알려 줌
+export async function sendTestAlert() {
+  const jobs = [];
+  if (mailConfigured()) jobs.push(["메일", sendTestMail]);
+  if (webhookConfigured()) jobs.push(["Discord", () => postWebhooks({ title: "Security Watch 테스트 알림", color: NO_SEVERITY_COLOR,
+    description: "웹훅 설정이 정상입니다. 관련 KISA 공지 알림이 이 채널로 발송됩니다." })]);
+  if (!jobs.length) throw new Error("메일 계정과 받는 사람, 또는 Discord 웹훅 주소를 먼저 입력해 주세요.");
+  const results = await Promise.allSettled(jobs.map(([, run]) => run()));
+  const failed = results.flatMap((r, i) => (r.status === "rejected" ? [`${jobs[i][0]}: ${r.reason.message}`] : []));
+  if (failed.length) throw new Error(failed.join(" / "));
+  return jobs.map(j => j[0]);
 }
 
 const MAX_LINES = 30; // 시스템이 많아도 메일이 너무 길지 않게
@@ -25,6 +36,13 @@ const MAX_LINES = 30; // 시스템이 많아도 메일이 너무 길지 않게
 export function composeAlert(post, systems, scores = new Map()) {
   const names = new Set((post.matches || []).map(m => String(m.name).toLowerCase()));
   const need = [], check = [], safe = [];
+  const techs = new Map(); // 기술 이름 → { rank, vers }: 시스템 이름 없이 기술별로 가장 급한 판정 (웹훅 카드용)
+  const mark = (name, rank, ver) => {
+    const x = techs.get(name) || { rank: 0, vers: new Set() };
+    x.rank = Math.max(x.rank, rank);
+    if (ver) x.vers.add(ver);
+    techs.set(name, x);
+  };
   for (const s of systems) for (const t of s.techs || []) {
     if (!names.has(String(t.name).toLowerCase())) continue;
     const v = impactVerdict(t, post);
@@ -32,9 +50,10 @@ export function composeAlert(post, systems, scores = new Map()) {
     const now = t.currentVersion || "버전 미입력";
     if (v.verdict === "vulnerable") {
       const ver = autoTargetVersion(t, [post])?.ver;
+      mark(t.name, 3, ver);
       need.push({ name: t.name, ver, line: `${who}: ${now} → ${ver ? `${ver} 이상` : v.fixed || "원문 확인"}` });
-    } else if (v.verdict === "safe") safe.push(`${who}: ${now}`);
-    else check.push(`${who}: ${now}\n  ${v.reason}`);
+    } else if (v.verdict === "safe") { mark(t.name, 1); safe.push(`${who}: ${now}`); }
+    else { mark(t.name, 2); check.push(`${who}: ${now}\n  ${v.reason}`); }
   }
   const sev = computeSeverity(post, scores);
   const label = sev.severity ? severityLabel(sev.severity) : "";
@@ -45,6 +64,7 @@ export function composeAlert(post, systems, scores = new Map()) {
   const section = (title, list) => (list.length
     ? [`■ ${title} ${list.length}건`, ...list.slice(0, MAX_LINES), ...(list.length > MAX_LINES ? [`- 외 ${list.length - MAX_LINES}건`] : []), ""] : []);
   return {
+    severity: sev.severity, sevText, tag, techs,
     subject: `[Security Watch] ${tag}${head} - ${post.title}`,
     text: [
       ...section("업데이트 필요", need.map(x => x.line)),
@@ -61,75 +81,61 @@ export function composeAlert(post, systems, scores = new Map()) {
 }
 
 export async function sendAlert(post) {
-  await transport().sendMail({ from: sender(), to: recipients(), ...composeAlert(post, getSystems(), getCveScores(post.cves || [])) });
+  const { subject, text } = composeAlert(post, getSystems(), getCveScores(post.cves || []));
+  await transport().sendMail({ from: sender(), to: recipients(), subject, text });
   console.log(`[MAIL] 발송 완료: ${post.title}`);
 }
 
-// 웹훅 카드 왼쪽 색 (긴급/높음/중간/낮음, 미분류는 회색)
+/* ───────── 웹훅 (Discord 형식) ───────── */
+// 카드 왼쪽 색 (긴급/높음/중간/낮음, 미분류는 회색)
 const SEVERITY_COLORS = { critical: 0xE74C3C, high: 0xE67E22, medium: 0xF1C40F, low: 0x3498DB };
 const NO_SEVERITY_COLOR = 0x95A5A6;
-const CAUTION = "키워드 일치 결과이며 실제 취약 여부를 확정한 것이 아닙니다.";
-
-// WEBHOOK_URL: Discord/Slack 호환 수신 웹훅 주소 (쉼표로 여러 개)
-function webhookUrls() {
-  return String(process.env.WEBHOOK_URL || "").split(",").map(x => x.trim()).filter(Boolean);
-}
-
-// 발송 시점의 심각도 (NVD 점수가 캐시에 있으면 사용, 없으면 KISA 본문 CVSS 또는 키워드 추정)
-function describe(post) {
-  const sev = computeSeverity(post, getCveScores(post.cves || []));
-  const sevText = sev.severity
-    ? `${severityLabel(sev.severity)}${sev.score ? ` (CVSS ${sev.score})` : ""}${sev.source === "keyword" ? " - 추정" : ""}`
-    : "미분류";
-  const subjectTag = sev.severity === "critical" || sev.severity === "high" ? `[${severityLabel(sev.severity)}] ` : "";
-  const techText = (post.matches || []).map(t =>
-    `- ${t.name}${t.version ? ` (등록 버전: ${t.version})` : ""}${t.environment ? ` / ${t.environment}` : ""}`
-  ).join("\n");
-  return { sev, sevText, subjectTag, techText };
-}
-
 const clip = (text, max) => {
   const s = String(text || "").trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 };
 
-function formatDate(value) {
-  const date = new Date(value);
-  if (!value || Number.isNaN(date.getTime())) return value || "확인 필요";
-  return date.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "short" });
-}
-
-// Discord 웹훅 형식(embeds). Discord 형식을 받는 다른 메신저에도 그대로 보낼 수 있음
-export function webhookPayload(post, d = describe(post)) {
-  const fields = [
-    { name: "심각도", value: clip(`${d.sevText}${d.sev.detail ? `\n근거: ${d.sev.detail}` : ""}`, 1024), inline: true },
-    { name: "게시일", value: formatDate(post.publishedAt), inline: true },
-    { name: "관련 기술", value: clip(d.techText || "-", 1024) }
-  ];
+// 카드는 회사 밖 메신저로 나가므로 시스템 이름과 지금 쓰는 버전은 넣지 않음 (기술 이름과 올릴 버전만)
+export function webhookCard(post, systems, scores = new Map()) {
+  const a = composeAlert(post, systems, scores);
+  const techs = [...a.techs].sort((x, y) => y[1].rank - x[1].rank).map(([name, t]) =>
+    `- ${name}: ${t.rank === 3 ? (t.vers.size ? `${[...t.vers].join(", ")} 이상으로 업데이트` : "업데이트 필요 (원문 확인)") : t.rank === 2 ? "확인 필요" : "해당 없음"}`);
   const cves = [...new Set(post.cves || [])];
-  if (cves.length) {
-    fields.push({ name: "CVE", value: clip(cves.slice(0, 15).join(", ") + (cves.length > 15 ? ` 외 ${cves.length - 15}건` : ""), 1024) });
-  }
   return {
-    username: process.env.WEBHOOK_USERNAME || "Security Watch",
-    embeds: [{
-      title: clip(`${d.subjectTag}${post.title}`, 256),
-      url: /^https?:\/\//.test(post.link || "") ? post.link : undefined,
-      description: "KISA 보안공지에서 등록 기술과 일치하는 키워드가 발견되었습니다.\n영향 제품 및 버전 범위를 원문에서 확인해 주세요.",
-      color: SEVERITY_COLORS[d.sev.severity] ?? NO_SEVERITY_COLOR,
-      fields,
-      footer: { text: `Security Watch · ${CAUTION}` }
-    }]
+    title: clip(a.tag + post.title, 256),
+    url: /^https?:\/\//.test(post.link || "") ? post.link : undefined,
+    description: "등록한 기술과 관련된 KISA 보안공지입니다. 업데이트하기 전에 원문을 확인해 주세요.",
+    color: SEVERITY_COLORS[a.severity] ?? NO_SEVERITY_COLOR,
+    fields: [
+      { name: "심각도", value: a.sevText, inline: true },
+      { name: "게시일", value: String(post.publishedAt || "").slice(0, 10) || "확인 필요", inline: true },
+      { name: "관련 기술", value: clip(techs.join("\n") || (post.matches || []).map(m => `- ${m.name}`).join("\n") || "-", 1024) },
+      ...(cves.length ? [{ name: "CVE", value: clip(cves.slice(0, 15).join(", ") + (cves.length > 15 ? ` 외 ${cves.length - 15}건` : ""), 1024) }] : [])
+    ]
   };
 }
 
-async function sendWebhook(url, payload) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000)
-  });
-  // 주소에 토큰이 들어 있으므로 오류 메시지에 URL을 남기지 않음
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+// done: 이미 보낸 곳 (주소 대신 해시). 한 곳이라도 실패하면 예외를 던지고, 보낸 곳은 done에 남김
+async function postWebhooks(card, done = []) {
+  const body = JSON.stringify({ username: process.env.WEBHOOK_USERNAME || "Security Watch", embeds: [card], allowed_mentions: { parse: [] } });
+  const errors = [];
+  for (const url of webhookUrls()) {
+    const id = crypto.createHash("sha256").update(url).digest("hex").slice(0, 12);
+    if (done.includes(id)) continue;
+    try {
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body, redirect: "error", signal: AbortSignal.timeout(15000) });
+      await res.body?.cancel();
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      done.push(id);
+    } catch (err) {
+      // 주소에 토큰이 들어 있으므로 상태 코드와 오류 이름만 남김
+      errors.push(/^HTTP \d+$/.test(err.message) ? err.message : err.name === "TimeoutError" ? "응답 시간 초과" : `연결 실패${err.cause?.code ? ` (${err.cause.code})` : ""}`);
+    }
+  }
+  if (errors.length) throw new Error(errors.join(", "));
+}
+
+export async function sendWebhookAlert(post, done) {
+  await postWebhooks(webhookCard(post, getSystems(), getCveScores(post.cves || [])), done);
+  console.log(`[WEBHOOK] 발송 완료: ${post.title}`);
 }

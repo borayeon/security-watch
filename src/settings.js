@@ -9,7 +9,7 @@ import { sharedMode, withLock, pcId, sleepSync } from "./shared.js";
 const file = process.env.SETTINGS_FILE ? path.resolve(process.env.SETTINGS_FILE) : path.join(appHome, "data", "settings.json");
 // 공용 폴더 모드: 메일 설정(암호화한 비밀번호 포함)과 '이 PC' 설정은 PC별 로컬 파일에 따로 저장
 // (Windows 암호화(DPAPI)는 암호화한 PC·사용자만 풀 수 있어 공용 파일에 두면 다른 PC에서 못 씀)
-const LOCAL_KEYS = ["mail", "localSystemId", "localAppDir", "certWatch", "reportOn"]; // certWatch · reportOn: 추가 기능(인증서 만료일 · 보고서)을 이 PC에서 켰는지
+const LOCAL_KEYS = ["mail", "webhook", "localSystemId", "localAppDir", "certWatch", "reportOn"]; // certWatch · reportOn: 추가 기능(인증서 만료일 · 보고서)을 이 PC에서 켰는지
 const localDir = process.env.LOCAL_DATA_DIR ? path.resolve(process.env.LOCAL_DATA_DIR)
   : path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".config"), "SecurityWatch");
 const localFile = path.join(localDir, "settings.json");
@@ -39,10 +39,11 @@ function migrateLocal() {
     const shared = readJson(file);
     const mine = pick(shared, LOCAL_KEYS, true);
     if (!Object.keys(mine).length) return;
-    if (mine.mail?.passEnc) { try { unprotect(mine.mail.passEnc); } catch { return; } } // 다른 PC의 설정
+    for (const enc of [mine.mail?.passEnc, mine.webhook?.urlEnc]) if (enc) { try { unprotect(enc); } catch { return; } } // 다른 PC의 설정
     writeFileAtomic(localFile, JSON.stringify(mine, null, 2), "utf8");
     const rest = pick(shared, LOCAL_KEYS, false);
-    if (mine.mail && !rest.mailSender) rest.mailSender = pcId();
+    if ((mine.mail || mine.webhook) && !rest.mailSender) rest.mailSender = pcId();
+    if (mine.webhook?.urlEnc && rest.mailSender === pcId()) rest.webhookOn = true;
     writeFileAtomic(file, JSON.stringify(rest, null, 2), "utf8");
     console.log(`[SHARED] 메일·이 PC 설정을 이 PC 전용 파일로 옮겼습니다: ${localFile}`);
   });
@@ -89,11 +90,30 @@ export function updateSettings(patch) {
   });
 }
 
-// 공용 모드에서 알림 메일을 보내는 PC (한 대만 보내야 같은 메일이 여러 번 가지 않음)
+// 공용 모드에서 알림(메일·웹훅)을 보내는 PC (한 대만 보내야 같은 알림이 여러 번 가지 않음)
 export function isMailSender() { return !sharedMode || read().mailSender === pcId(); }
 export function sharedSettingsInfo() {
   const sender = read().mailSender || "";
-  return { mailSender: sender, isMailSender: !!sender && sender === pcId(), localSettingsFile: localFile };
+  return { mailSender: sender, webhookOn: read().webhookOn === true, isMailSender: !!sender && sender === pcId(), localSettingsFile: localFile };
+}
+
+// 웹훅(Discord 형식): 주소에 토큰이 들어 있어 비밀번호처럼 암호화해서만 저장하고, 화면·로그·오류 문구에 주소를 남기지 않음
+// 화면 설정 → .env의 WEBHOOK_URL 순서. 쉼표로 여러 개
+function parseWebhooks(text) {
+  return String(text || "").split(",").map(x => x.trim()).filter(Boolean).map(x => {
+    let u = null;
+    try { u = new URL(x); } catch {}
+    const local = u?.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname);
+    if (!u || (u.protocol !== "https:" && !local)) throw new Error("웹훅 주소는 https://로 시작해야 합니다.");
+    return u.href;
+  });
+}
+export function webhookConfigured() { return !!(read().webhook?.urlEnc || String(process.env.WEBHOOK_URL || "").trim()); }
+export function webhookUrls() {
+  const enc = read().webhook?.urlEnc;
+  let text = process.env.WEBHOOK_URL;
+  if (enc) { try { text = unprotect(enc); } catch { throw new Error("저장된 웹훅 주소를 풀 수 없습니다. 메일 설정에서 주소를 다시 입력해 주세요."); } }
+  return parseWebhooks(text);
 }
 
 // 메일 설정: 화면 설정 → .env 순서
@@ -119,6 +139,7 @@ export function mailPublic() {
   return { host: c.host, port: c.port, secure: c.secure, user: c.user, from: c.from, to: c.to, hasPass: !!(c.pass || m.passEnc), source: c.source,
     configured: mailConfigured(c), encrypted: !!m.passEnc, backend: secretBackend(), passError: c.passError || "",
     envPlainPass: !!process.env.SMTP_PASS, // .env에 비밀번호가 평문으로 있으면 화면에서 경고
+    webhook: webhookConfigured(), webhookSaved: !!read().webhook?.urlEnc,
     shared: sharedMode, ...(sharedMode ? sharedSettingsInfo() : {}) };
 }
 export function saveMail(input) {
@@ -129,10 +150,15 @@ export function saveMail(input) {
     passEnc: input.pass ? protect(String(input.pass)) : (cur.passEnc || ""), from: s(input.from), to: s(input.to) };
   if (next.to && !next.to.split(",").every(x => /^[^\s@]+@[^\s@]+$/.test(x.trim()))) throw new Error("받는 사람 메일 주소 형식이 올바르지 않습니다.");
   const patch = { mail: next };
+  if (s(input.webhook)) patch.webhook = { urlEnc: protect(parseWebhooks(input.webhook).join(",")) };
+  else if (input.webhookOff === true) patch.webhook = {};
+  const hook = !!((patch.webhook || read().webhook)?.urlEnc || String(process.env.WEBHOOK_URL || "").trim());
   if (sharedMode) {
     const sender = read().mailSender || "";
-    if (input.sendFromHere === true || (!sender && input.sendFromHere !== false && mailConfigured(next))) patch.mailSender = pcId();
+    if (input.sendFromHere === true || (!sender && input.sendFromHere !== false && (mailConfigured(next) || hook))) patch.mailSender = pcId();
     else if (input.sendFromHere === false && sender === pcId()) patch.mailSender = "";
+    // 웹훅 주소는 보내는 PC에만 있으므로, 켜져 있는지만 공용 설정에 적어 다른 PC도 대기열에 넣게 함
+    if ((patch.mailSender ?? sender) === pcId()) patch.webhookOn = hook;
   }
   updateSettings(patch);
   return mailPublic();

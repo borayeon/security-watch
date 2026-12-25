@@ -57,6 +57,8 @@ npm start
 | 변수 | 기본값 | 설명 |
 |---|---|---|
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `MAIL_TO` | (비어 있음) | 메일 발송 설정 |
+| `WEBHOOK_URL` | (비어 있음) | Discord 형식 웹훅 주소 (쉼표로 여러 개, https만). 화면에 넣으면 암호화해 저장 |
+| `WEBHOOK_USERNAME` | `Security Watch` | 웹훅 메시지에 표시할 보낸 사람 이름 |
 | `NOTIFY_EXISTING_ON_FIRST_RUN` | `false` | 처음 실행할 때 이미 있던 공지도 메일로 보낼지 |
 
 **공용 폴더**
@@ -140,7 +142,7 @@ npm run build:exe
 - KISA RSS에는 최신 10건만 올라옵니다. 처음 실행할 때 최근 90일 공지를 게시판에서 가져오고, 새 기술을 등록하면 그 이름으로 지난 2년 공지를 찾습니다. 지난 공지는 메일로 보내지 않습니다.
 - 심각도는 공지의 CVE로 NVD에서 CVSS 점수를 찾아 정합니다. 없으면 KISA 본문의 점수를, 그것도 없으면 취약점 유형으로 추정합니다.
 - 공지의 버전 표를 확실히 읽지 못하면 `해당 없음`으로 두지 않고 `확인 필요`로 둡니다. 실제 공지 표로 확인한 사례는 `test/kisa-cases.json`에 있습니다.
-- 알림 메일은 `src/alerts.js`가 DB의 대기열(`alert_pending:`)에 넣고 메일 담당 PC가 30초마다 확인해 보냅니다. 실패하면 5분에서 6시간까지 간격을 늘립니다.
+- 알림 메일은 `src/alerts.js`가 DB의 대기열(`alert_pending:`)에 넣고 알림 담당 PC가 30초마다 확인해 보냅니다. 웹훅은 대기열(`webhook_pending:`)과 재시도가 따로 있습니다. 실패하면 5분에서 6시간까지 간격을 늘립니다.
 - KISA의 MS 정기 업데이트 공지에는 빌드 번호가 없어, MSRC에서 SQL Server 빌드와 KB 번호를 가져옵니다.
 
 **공용 폴더 저장**
@@ -155,4 +157,4 @@ npm run build:exe
 - 허용 목록(`127.0.0.1`, `localhost`, `ALLOWED_HOSTS`)에 없는 `Host`는 막습니다(DNS 리바인딩 방지). 상태를 바꾸는 요청은 같은 출처만 받습니다(CSRF 방지).
 - `X-Frame-Options`, `frame-ancestors`, `nosniff`, `Referrer-Policy` 헤더를 붙입니다.
 - 점검 스크립트와 설치 스크립트에 들어가는 이름은 안전하게 감싸 명령 주입을 막습니다. Windows 자동 보고 폴더는 SYSTEM과 관리자만 접근하게 잠급니다.
-- 메일 비밀번호는 Windows DPAPI로 암호화합니다. 3단계 보고 토큰은 해시로만 저장합니다.
+- 메일 비밀번호와 웹훅 주소는 Windows DPAPI로 암호화하고, 백업 파일과 로그에 남기지 않습니다. 3단계 보고 토큰은 해시로만 저장합니다.
