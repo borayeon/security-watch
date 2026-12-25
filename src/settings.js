@@ -116,6 +116,8 @@ export function webhookUrls() {
   return parseWebhooks(text);
 }
 
+const webhookError = () => { try { webhookUrls(); return ""; } catch (err) { return err.message; } };
+
 // 메일 설정: 화면 설정 → .env 순서
 const MAIL_KEYS = ["host", "port", "secure", "user", "pass", "from", "to"];
 const ENV = { host: "SMTP_HOST", port: "SMTP_PORT", secure: "SMTP_SECURE", user: "SMTP_USER", pass: "SMTP_PASS", from: "MAIL_FROM", to: "MAIL_TO" };
@@ -139,7 +141,7 @@ export function mailPublic() {
   return { host: c.host, port: c.port, secure: c.secure, user: c.user, from: c.from, to: c.to, hasPass: !!(c.pass || m.passEnc), source: c.source,
     configured: mailConfigured(c), encrypted: !!m.passEnc, backend: secretBackend(), passError: c.passError || "",
     envPlainPass: !!process.env.SMTP_PASS, // .env에 비밀번호가 평문으로 있으면 화면에서 경고
-    webhook: webhookConfigured(), webhookSaved: !!read().webhook?.urlEnc,
+    webhook: webhookConfigured(), webhookError: webhookConfigured() ? webhookError() : "", webhookSaved: !!read().webhook?.urlEnc,
     shared: sharedMode, ...(sharedMode ? sharedSettingsInfo() : {}) };
 }
 export function saveMail(input) {

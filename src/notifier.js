@@ -95,6 +95,9 @@ const clip = (text, max) => {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 };
 
+// 주소 형식이 틀리면 Discord가 카드 전체를 거절(HTTP 400)하므로 바른 형식으로 바꾸고, 안 되면 뺌
+const cardUrl = (link) => { try { const u = new URL(link); return /^https?:$/.test(u.protocol) ? u.href : undefined; } catch { return undefined; } };
+
 // 카드는 회사 밖 메신저로 나가므로 시스템 이름과 지금 쓰는 버전은 넣지 않음 (기술 이름과 올릴 버전만)
 export function webhookCard(post, systems, scores = new Map()) {
   const a = composeAlert(post, systems, scores);
@@ -103,7 +106,7 @@ export function webhookCard(post, systems, scores = new Map()) {
   const cves = [...new Set(post.cves || [])];
   return {
     title: clip(a.tag + post.title, 256),
-    url: /^https?:\/\//.test(post.link || "") ? post.link : undefined,
+    url: cardUrl(post.link),
     description: "등록한 기술과 관련된 KISA 보안공지입니다. 업데이트하기 전에 원문을 확인해 주세요.",
     color: SEVERITY_COLORS[a.severity] ?? NO_SEVERITY_COLOR,
     fields: [

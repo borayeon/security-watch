@@ -119,11 +119,11 @@ test("alerts: 이미 처리한 공지와 사흘이 지난 알림은 보내지 �
 
 /* 웹훅: PR #1(reikop)의 시험을 대기열 방식에 맞춤 */
 const cards = [];
-let hookStatus = 204;
+let hookStatus = 204, onCard = null;
 const hook = http.createServer((req, res) => {
   let body = "";
   req.on("data", d => { body += d; });
-  req.on("end", () => { cards.push({ path: req.url, ...JSON.parse(body) }); res.writeHead(req.url === "/bad" ? 500 : hookStatus).end(); });
+  req.on("end", () => { cards.push({ path: req.url, ...JSON.parse(body) }); onCard?.(); res.writeHead(req.url === "/bad" ? 500 : hookStatus).end(); });
 });
 await new Promise(r => hook.listen(0, "127.0.0.1", r));
 test.after(() => hook.close());
@@ -195,4 +195,42 @@ test("webhook: 여러 곳 중 실패한 곳에만 다시 보내고, 끄면 보�
   post("w5"); queueAlert("w5");
   assert.equal(await sendPendingAlerts(now + 60 * MIN), 0);
   assert.equal(cards.length, 3);
+});
+
+test("webhook: 이미 보낸 공지가 다시 대기열에 들어와도(공용 폴더에서 다른 PC가 늦게 저장) 또 보내지 않음", async () => {
+  updateStatus("w4", "조치 완료"); resetAlertRetry(); // 앞 시험에서 남은 것
+  saveMail({ ...mailOff, webhook: hookUrl("/a") });
+  cards.length = 0;
+  post("w6"); queueAlert("w6");
+  assert.equal(await sendPendingAlerts(), 1);
+  queueAlert("w6");
+  assert.equal(await sendPendingAlerts(), 0);
+  assert.equal(cards.length, 1);
+  assert.deepEqual(listMeta("webhook_pending:"), []);
+});
+
+test("webhook: 여러 건을 보내는 중에 꺼져도 이미 보낸 것은 파일에 남음", async () => {
+  const SQL = await (await import("sql.js")).default();
+  post("w7"); post("w8"); queueAlert("w7"); queueAlert("w8");
+  let left = null;
+  onCard = () => { // 두 번째 카드를 받는 순간의 DB 파일
+    if (cards.length < 3) return;
+    const d = new SQL.Database(fs.readFileSync(path.join(tmpDir, "data", "security-watch.sqlite")));
+    left = d.exec("SELECT COUNT(*) FROM app_meta WHERE key LIKE 'webhook_pending:%'")[0].values[0][0];
+    d.close();
+  };
+  assert.equal(await sendPendingAlerts(), 2);
+  onCard = null;
+  assert.equal(left, 1);
+});
+
+test("webhook: 풀 수 없는 주소는 켜짐 대신 이유를 알려 주고, 이상한 원문 주소는 고쳐 보냄", async () => {
+  const { mailPublic, updateSettings } = await import("../src/settings.js");
+  const { webhookCard } = await import("../src/notifier.js");
+  assert.equal(webhookCard({ title: "x", link: "https://a.example/한글 b", matches: [] }, []).url, "https://a.example/%ED%95%9C%EA%B8%80%20b");
+  assert.equal(webhookCard({ title: "x", link: "https://", matches: [] }, []).url, undefined);
+  assert.equal(mailPublic().webhookError, "");
+  updateSettings({ webhook: { urlEnc: "aes:AAAA:AAAA:AAAA" } });
+  assert.match(mailPublic().webhookError, /다시 입력/);
+  updateSettings({ webhook: {} });
 });

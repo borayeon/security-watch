@@ -334,7 +334,8 @@ async function openMail() {
   $("mailEnc").textContent = `비밀번호와 웹훅 주소는 ${m.backend}로 암호화해 저장하고, 이 PC의 이 Windows 계정에서만 풀 수 있습니다.`;
   $("mail_webhook").value = ""; $("mail_webhook").placeholder = m.webhookSaved ? "(저장됨 · 바꿀 때만 입력)" : "https://discord.com/api/webhooks/…";
   $("mail_webhook_off").checked = false; $("mailHookOff").hidden = !m.webhookSaved;
-  if (m.webhook) state.push(m.webhookSaved ? "✓ Discord 알림이 켜져 있습니다." : "✓ Discord 알림이 .env 설정으로 켜져 있습니다.");
+  if (m.webhookError) state.push("⚠ " + m.webhookError);
+  else if (m.webhook) state.push(m.webhookSaved ? "✓ Discord 알림이 켜져 있습니다." : "✓ Discord 알림이 .env 설정으로 켜져 있습니다.");
   if (m.passError) state.push("⚠ " + m.passError);
   if (m.envPlainPass) state.push("⚠ .env의 SMTP_PASS에 비밀번호가 평문으로 있습니다. 여기서 비밀번호를 저장한 뒤 .env에서 SMTP_PASS 줄을 지워 주세요.");
   $("mailState").innerHTML = state.map(x => `<div>${esc(x)}</div>`).join("");
@@ -342,9 +343,9 @@ async function openMail() {
   $("mailSenderBox").hidden = !m.shared;
   if (m.shared) {
     $("mail_sender").checked = !!m.isMailSender || (!m.mailSender && !m.configured && !m.webhook);
-    $("mailSenderNote").textContent = m.isMailSender ? "지금 이 PC가 팀 알림을 보내고 있습니다. 메일 설정(비밀번호 포함)은 이 PC에만 저장됩니다."
-      : m.mailSender ? `지금은 ${m.mailSender} PC가 보내고 있습니다. 체크하고 저장하면 이 PC로 바뀝니다. 메일 설정은 PC마다 따로 저장됩니다.`
-      : "아직 알림을 보내는 PC가 없습니다. 저장하면 이 PC가 보냅니다. 메일 설정은 PC마다 따로 저장됩니다.";
+    $("mailSenderNote").textContent = m.isMailSender ? "지금 이 PC가 팀 알림을 보내고 있습니다. 메일과 Discord 설정은 이 PC에만 저장됩니다."
+      : m.mailSender ? `지금은 ${m.mailSender} PC가 보내고 있습니다. 체크하고 저장하면 이 PC로 바뀝니다. 메일과 Discord 설정은 PC마다 따로 저장되니 이 PC에도 넣어 주세요.`
+      : "아직 알림을 보내는 PC가 없습니다. 저장하면 이 PC가 보냅니다. 메일과 Discord 설정은 PC마다 따로 저장됩니다.";
   }
   const known = Object.entries(MAIL_PRESETS).find(([, v]) => v[0] === m.host)?.[0];
   markPreset(known || (m.host ? "custom" : ""));
