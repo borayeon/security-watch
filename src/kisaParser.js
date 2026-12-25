@@ -42,15 +42,31 @@ function extractContentBlock(html) {
   return html.slice(alt, alt + 30000);
 }
 
+// 표를 줄·칸으로 펼침. 합친 칸(rowspan·colspan)은 걸친 자리마다 같은 내용을 넣음 (안 그러면 아래 줄의 칸이 밀려 버전이 제품명으로 읽힘)
+function tableGrid(table) {
+  const grid = [];
+  const span = (attrs, name) => Math.min(200, Math.max(1, Number((attrs.match(new RegExp(`${name}\\s*=\\s*["']?(\\d+)`, "i")) || [])[1]) || 1));
+  [...table.matchAll(/<tr\b[\s\S]*?<\/tr>/gi)].forEach((tr, y) => {
+    const row = (grid[y] ??= []);
+    let x = 0;
+    for (const [, , attrs, html] of tr[0].matchAll(/<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi)) {
+      while (row[x] !== undefined) x++;
+      const text = stripTags(html);
+      const w = span(attrs, "colspan"), h = span(attrs, "rowspan");
+      for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) (grid[y + dy] ??= [])[x + dx] = text;
+      x += w;
+    }
+  });
+  return grid.map(r => Array.from(r, c => c ?? ""));
+}
+
 // KISA 권고 표에서 영향 버전 / 해결 버전 추출
 function extractTables(blockHtml) {
   const rows = [];
   const seen = new Set();
   const tableRe = /<table\b[\s\S]*?<\/table>/gi;
   for (const [table] of blockHtml.matchAll(tableRe)) {
-    const trs = [...table.matchAll(/<tr\b[\s\S]*?<\/tr>/gi)].map(m =>
-      [...m[0].matchAll(/<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map(c => stripTags(c[2]))
-    );
+    const trs = tableGrid(table);
     if (trs.length < 2) continue;
     const head = trs[0].map(h => h.replace(/\s+/g, ""));
     const col = (re) => head.findIndex(h => re.test(h));

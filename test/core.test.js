@@ -907,3 +907,44 @@ test("이름 확인: 이름을 바꾸면 지워지고, 화면 저장으로는 �
   assert.equal(sys.getSystems()[0].techs[0].nameOk, undefined);
   sys.replaceSystems(before);
 });
+
+test("versions: 실제 KISA 공지 표와 판정 대조 (kisa-cases.json)", async () => {
+  const { impactVerdict } = await import("../src/versions.js");
+  const cases = JSON.parse(fs.readFileSync(new URL("./kisa-cases.json", import.meta.url), "utf8"));
+  const wrong = [];
+  for (const c of cases) {
+    const extracted_versions = c.rows.map(([cve, product, affected, fixed]) => ({ cve, product, affected, fixed }));
+    for (const [currentVersion, want] of Object.entries(c.expect)) {
+      const got = impactVerdict({ name: c.name, aliases: [], currentVersion }, { title: "", extracted_versions }).verdict;
+      if (got !== want) wrong.push(`${c.notice} ${c.name} ${currentVersion}: ${got} (맞는 값 ${want})`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("parseKisaHtml: 합친 칸(rowspan)이 있는 표도 줄마다 제품과 버전을 바르게 읽음", () => {
+  const p = parseKisaHtml(`<div class="content_html"><table>
+    <tr><th>취약점</th><th>제품명</th><th>영향받는 버전</th><th>해결 버전</th></tr>
+    <tr><td rowspan="3">CVE-2025-40778</td><td colspan="1" rowspan="3">BIND 9</td><td>9.11.0 이상 ~ 9.16.50 이하</td><td rowspan="2">9.18.41</td></tr>
+    <tr><td>9.18.0 이상 ~ 9.18.39 이하</td></tr>
+    <tr><td>9.20.0 이상 ~ 9.20.13 이하</td><td>9.20.15</td></tr></table></div>`);
+  assert.deepEqual(p.versions.map(v => [v.product, v.affected, v.fixed]), [
+    ["BIND 9", "9.11.0 이상 ~ 9.16.50 이하", "9.18.41"], ["BIND 9", "9.18.0 이상 ~ 9.18.39 이하", "9.18.41"], ["BIND 9", "9.20.0 이상 ~ 9.20.13 이하", "9.20.15"]]);
+});
+
+test("notifier: 알림 메일에 시스템별 판정과 올릴 버전, 심각도", async () => {
+  const { composeAlert } = await import("../src/notifier.js");
+  const post = { title: "PHP 제품 보안 업데이트 권고", publishedAt: "2026-12-18T00:00:00.000Z", link: "https://www.boho.or.kr/x", content: "", cves: ["CVE-2026-1"],
+    matches: [{ id: "php", name: "PHP" }],
+    extracted_versions: ["8.3.38", "8.4.29"].map(v => ({ cve: "CVE-2026-1", product: `PHP ${v.slice(0, 3)}`, affected: `${v} 미만`, fixed: `${v} 이상` })) };
+  const sys = (name, v) => ({ name, techs: [{ name: "PHP", currentVersion: v }, { name: "Nginx", currentVersion: "1.0.0" }] });
+  const m = composeAlert(post, [sys("가", "8.3.20"), sys("나", "8.4.29"), sys("다", "")], new Map([["CVE-2026-1", { score: 9.8, version: "3.1" }]]));
+  assert.equal(m.subject, "[Security Watch] [긴급] 업데이트 필요: PHP 8.3.38 - PHP 제품 보안 업데이트 권고");
+  assert.match(m.text, /■ 업데이트 필요 1건\n- 가 \/ PHP: 8\.3\.20 → 8\.3\.38 이상/);
+  assert.match(m.text, /■ 직접 확인 필요 1건\n- 다 \/ PHP: 버전 미입력/);
+  assert.match(m.text, /■ 해당 없음 1건\n- 나 \/ PHP: 8\.4\.29/);
+  assert.match(m.text, /게시일: 2026-12-18\n심각도: 긴급 \(CVSS 9\.8\)/);
+  assert.ok(!m.text.includes("Nginx"));
+  assert.match(composeAlert(post, [sys("나", "8.4.29")]).text, /심각도: 아직 공개된 점수가 없음/);
+  assert.match(composeAlert(post, [sys("나", "8.4.29")]).subject, /해당 없음/);
+});

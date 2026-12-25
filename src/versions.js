@@ -62,6 +62,9 @@ function readVersion(src, at) {
     }
     break;
   }
+  // 숫자로 읽지 못하고 남은 뒷부분 ('1.11WWb04'의 'WWb04', 'ESXi-9.1.2.0-25946735'의 빌드 번호): 앞이 같을 때만 비교에 씀
+  const tail = (/^(?:[^\s가-힣,~～|]|~(?=[a-z]))*/.exec(src.slice(end)) || [""])[0];
+  Object.defineProperty(arr, "tail", { value: /\d/.test(tail) ? tail.toLowerCase() : "" });
   return { text: src.slice(at, end).replace(/^v/i, "").trim(), arr, end, mainLen, plain: arr.length === mainLen && mainLen === 1 && !m[1] };
 }
 function readVersions(text) {
@@ -92,7 +95,31 @@ export function compareVersions(a, b) {
     const d = (x[i] || 0) - (y[i] || 0);
     if (d) return d < 0 ? -1 : 1;
   }
+  return compareTails(x.tail, y.tail) || 0;
+}
+// 뒷부분끼리 비교: 숫자만 다르고 모양이 같으면 크기, 비교할 수 없으면 null
+const BUILD_ONLY = /^-\d{7,}$/;
+function compareTails(a = "", b = "") {
+  if (a === b || !b) return 0; // 공지에 뒷부분이 없으면 앞 번호만으로 판단
+  if (!a) return BUILD_ONLY.test(b) ? 0 : null; // 'ESXi 8.0 U3m'처럼 빌드 번호를 빼고 적은 것은 같은 버전으로 봄
+  const shape = (s) => s.replace(/\d+/g, "#");
+  if (shape(a) !== shape(b)) return null;
+  const p = a.match(/\d+/g).map(Number), q = b.match(/\d+/g).map(Number);
+  for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) return p[i] < q[i] ? -1 : 1;
   return 0;
+}
+const mainEqual = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return false; return true; };
+
+// 표의 이 행을 확실히 읽을 수 없는지. 그런 행이 있으면 '해당 없음'이라고 하지 않고 '확인 필요'로 둠
+//  - 숫자 앞에 출시 이름이 붙은 표기 ('Zurich Patch 12', 'SMR Jun-2026 Release 1'): 이름이 다르면 숫자를 비교할 수 없음
+//  - 다른 제품의 버전으로 적은 해결 버전 (VMware Cloud Foundation 9.1.x.x → ESXi-9.1.0.0-25370933)
+//  - 앞 번호는 같은데 뒷부분을 비교할 수 없는 버전
+function unreadable(cur, row) {
+  const aff = normalizeVersionText(row.affected).trim();
+  if (/^(?!ver)[a-z]{3,}/i.test(aff) && /\d/.test(aff) && !/\d\.\d/.test(aff)) return true;
+  if (/\besxi/i.test(String(row.fixed)) && !/\besx/i.test(String(row.product || "esx"))) return true;
+  return [...readVersions(row.affected), ...readVersions(row.fixed)]
+    .some(x => mainEqual(cur, x.arr) && compareTails(cur.tail, x.arr.tail) === null);
 }
 
 // "1.26.3, 1.27.4 이상" 같은 해결 버전 칸에서 버전 후보만 뽑기 (날짜·CVE·KB 번호, 숫자 하나뿐인 것은 제외)
@@ -222,7 +249,10 @@ function rowsByName(tech, rows) {
   const name = String(tech?.name || "").trim().toLowerCase();
   if (!name) return hits;
   const re = new RegExp(`(^|[^a-z0-9])${reEsc(name)}(?=$|[^a-z0-9])`);
-  const exact = hits.filter(v => re.test(String(v.product).toLowerCase()));
+  let exact = hits.filter(v => re.test(String(v.product).toLowerCase()));
+  // '.NET Framework 4.8'로 등록했으면 '4.8.1' 행은 뺌 (4.8 행이 따로 있을 때)
+  const strict = new RegExp(`(^|[^a-z0-9])${reEsc(name)}(?=$|[^a-z0-9.])`);
+  if (exact.some(v => strict.test(String(v.product).toLowerCase()))) exact = exact.filter(v => strict.test(String(v.product).toLowerCase()));
   return exact.length ? exact : hits;
 }
 
@@ -236,13 +266,15 @@ function rowsByName(tech, rows) {
 export function autoTargetVersion(tech, posts = []) {
   const cur = currentOf(tech);
   const candidates = [];
+  const murky = new Set(); // 확실히 읽지 못한 행이 있는 공지: 나머지 행만으로 '조치됨'이라고 하지 않음
   for (const p of posts) {
     const rows = p.extracted_versions || [];
     const named = rows.filter(v => String(v.product || "").trim());
     const hits = productRows(tech, named, p.title);
     const use = hits.length ? hits : (named.length ? [] : rows);
     for (const v of use) {
-      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id, product: v.product, affected: v.affected, fixed: v.fixed });
+      if (cur && unreadable(cur, v)) { murky.add(p.id); continue; }
+      for (const ver of versionsIn(v.fixed)) candidates.push({ ver, post: p.id, cve: v.cve, product: v.product, affected: v.affected, fixed: v.fixed });
     }
   }
   if (!candidates.length) return null;
@@ -256,7 +288,7 @@ export function autoTargetVersion(tech, posts = []) {
   // 공지마다 필요한 해결 버전을 구한 뒤, 그중 가장 높은 버전 (모든 공지를 한 번에 해결)
   const byPost = new Map();
   for (const c of candidates) byPost.set(c.post, [...(byPost.get(c.post) || []), c]);
-  const results = [...byPost.values()].map(list => targetForPost(cur, list)).filter(Boolean);
+  const results = [...byPost.values()].map(list => targetForPost(cur, list)).filter((r, i) => r && !(r.patched && murky.has([...byPost.keys()][i])));
   const needed = results.filter(r => r.ver);
   if (needed.length) return out(pick(needed, true));
   return results.length ? { ver: "", post: "", patched: true } : null;
@@ -272,7 +304,7 @@ export function inAffectedRange(cur, affected) {
   const wild = txt.match(/^v?(\d+(?:\.\d+)*)(?:\.x)+$/i);
   if (wild) return wild[1].split(".").every((n, i) => Number(n) === (cur[i] ?? 0));
   const list = readVersions(txt.replace(/(\d)(?:\.x)+(?![a-z\d])/gi, "$1"));
-  const word = (r) => (r.src.slice(r.end).match(/^\s*(?:FIPS|\([^)]*\))?\s*(?:버전\s*)?(이상|초과|미만|이하|이전|이후)/i) || [])[1] || "";
+  const word = (r) => (r.src.slice(r.end).match(/^(?:(?:[^\s가-힣,~～|]|~(?=[a-z]))*\d(?:[^\s가-힣,~～|]|~(?=[a-z]))*)?\s*(?:FIPS|\([^)]*\))?\s*(?:버전\s*)?(이상|초과|미만|이하|이전|이후)/i) || [])[1] || "";
   const bounds = list.map(r => ({ v: r.arr, w: word(r) })).filter(b => b.w);
   if (!bounds.length) {
     if (list.length === 2 && /^\s*[~～-]\s*$/.test(list[0].src.slice(list[0].end, list[1].at)) && list[0].at === 0) {
@@ -285,42 +317,87 @@ export function inAffectedRange(cur, affected) {
     if (cur.length > only.length && only.every((n, i) => n === cur[i]) && compareVersions(cur, only) !== 0) return null;
     return compareVersions(cur, only) === 0;
   }
+  // '10.0.x 이하', '9.18 이하': 그 버전대에 속하는 자세한 버전(9.18.4)이 들어가는지는 'x'가 있을 때만 확실함
+  const upTo = txt.match(/v?(\d+(?:\.\d+)*)((?:\.x)*)\s*(?:버전\s*)?이하/i);
+  const head = upTo?.[1].split(".").map(Number);
+  const inHead = !!head && (upTo[2] || head.length > 1) && startsWith(cur, head);
   for (const w of [["이상", "초과"], ["미만", "이하", "이전"]]) {
     const b = bounds.find(x => w.includes(x.w));
     if (!b) continue;
     if (!isCompatibleVersion(cur, b.v)) return null;
     const c = compareVersions(cur, b.v);
     if (b.w === "이상" && c < 0 || b.w === "초과" && c <= 0) return false;
+    if (b.w === "이하" && c > 0 && inHead) return upTo[2] ? true : null;
     if (/미만|이전/.test(b.w) && c >= 0 || b.w === "이하" && c > 0) return false;
   }
   return true;
+}
+
+// 앞 두 자리가 같으면 같은 버전대 (8.3.20과 8.3.38). 두 자리뿐인 빌드 번호(26100.10251)는 버전대를 알 수 없어 뺌
+const sameSeries = (a, b) => a?.length > 2 && b?.length > 2 && a[0] === b[0] && a[1] === b[1];
+const startsWith = (cur, head) => cur?.length > head.length && head.every((n, i) => n === cur[i]);
+// 제품명 끝에 적힌 버전대 ('PHP 8.3' → [8, 3])
+const seriesOf = (product) => (String(product || "").match(/\s(\d+(?:\.\d+)+)$/) || [])[1]?.split(".").map(Number) || null;
+// 제품명에 버전대를 적은 표에서 다른 버전대의 행인지 (지금 버전대의 행이 따로 있거나, 그 버전대의 '모든 버전'이라고 적힌 경우만)
+function otherSeries(cur, rows, i) {
+  const s = seriesOf(rows[i].product);
+  if (!s || !cur?.length || startsWith(cur, s)) return false;
+  // 제품명의 숫자가 버전 번호와 다른 체계면 비교하지 않음 (.NET Framework 4.8.1의 해결 버전은 4.8.9366.0)
+  const own = readVersions(`${rows[i].affected} ${rows[i].fixed}`).filter(x => !x.plain);
+  if (own.some(x => !startsWith(x.arr, s))) return false;
+  return /^(?:모든|전체)\s*버전$/.test(String(rows[i].affected || "").trim()) ||
+    rows.some(v => { const x = seriesOf(v.product); return x && startsWith(cur, x); });
+}
+// 버전대만 적고 해결 버전이 없는 행 ('9.23' 또는 '9.18 이하' → '해결 버전으로 마이그레이션'): 그 버전대를 쓰면 취약
+function eolSeries(cur, row) {
+  const m = String(row.affected || "").trim().match(/^v?(\d+(?:\.\d+)+)(?:\s*이하)?$/);
+  return !!m && startsWith(cur, m[1].split(".").map(Number)) && /마이그레이션/.test(String(row.fixed || "")) && !versionsIn(row.fixed).length;
 }
 
 // 여러 행의 영향 범위 판정. 공지 표가 계열(메이저)별로 'X 미만'만 적어 둔 경우
 // (예: Node.js 22.23.4 미만 / 24.22.1 미만 / 26.12.1 미만) 다른 계열의 'X 미만' 행은 현재 버전에 적용하지 않음
 // → 22.24.0 사용 중일 때 '24.22.1 미만'을 근거로 취약하다고 하거나 24.x로 올리라고 하지 않음
 const UPPER_ONLY = /(미만|이하|이전)/;
-const majorOf = (txt) => parseVersion(txt)?.[0] ?? null;
-// fixedList: 같은 순서의 해결 버전 칸. '5.x'처럼 범위 없이 적힌 행은 해결 버전 이상을 쓰면 해당 없음
-export function rangesFor(cur, affectedList, fixedList = []) {
+// 'X 미만' 칸에서 X ('R580 596.86 이전'처럼 앞에 다른 숫자가 있어도 미만·이하 바로 앞의 버전)
+function upperOf(txt) {
+  const list = readVersions(txt);
+  return list.find(r => /^(?:(?:[^\s가-힣,~～|]|~(?=[a-z]))*\d(?:[^\s가-힣,~～|]|~(?=[a-z]))*)?\s*(?:FIPS|\([^)]*\))?\s*(?:버전\s*)?(?:미만|이하|이전)/i.test(r.src.slice(r.end))) || list[0] || null;
+}
+// rows: 공지 표의 행 { cve, product, affected, fixed }. '5.x'처럼 범위 없이 적힌 행은 해결 버전 이상을 쓰면 해당 없음
+export function rangesFor(cur, rows) {
+  const affectedList = rows.map(v => v.affected);
+  const fixedList = rows.map(v => v.fixed);
   const rs = affectedList.map((a, i) => {
+    if (eolSeries(cur, rows[i])) return true;
+    if (otherSeries(cur, rows, i)) return false;
     const r = inAffectedRange(cur, a);
-    if (r !== true || /이상|초과|미만|이하|이전/.test(String(a)) || /이후/.test(String(fixedList[i] || ""))) return r;
+    // 그 버전 하나만 콕 집어 적은 행이면 해결 버전과 관계없이 취약 (해결 버전이 더 낮거나 '4.0 Secure Patch 1.0'처럼 앞자리가 같을 수 있음)
+    const only = readVersions(a);
+    if (r === true && only.length === 1 && !/\.x|모든|전체/i.test(String(a)) && compareVersions(cur, only[0].arr) === 0 && !/이상|초과|미만|이하|이전/.test(String(a))) return true;
+    if (r !== true || (/이상|초과|미만|이하|이전/.test(String(a)) && !/^v?\d+(?:\.\d+)*(?:\.x)+\s*이하$/i.test(String(a).trim())) || /이후/.test(String(fixedList[i] || ""))) return r;
     const fx = readVersions(fixedList[i]).filter(x => !x.plain && isCompatibleVersion(cur, x.arr) && x.arr[0] === cur[0]);
     return fx.length && fx.every(x => compareVersions(cur, x.arr) >= 0) ? false : r;
   });
   // 핫픽스마다 'X 미만'을 적은 표(PAN-OS 12.1.4-h12 미만 / 12.1.7-h8 미만): 지금 버전의 핫픽스를 이미 적용했으면 다른 버전의 행은 해당 없음
-  const uppers = affectedList.map(a => (UPPER_ONLY.test(a) && !/(이상|초과|[~～])/.test(a) ? readVersions(a)[0] : null));
+  const uppers = affectedList.map(a => (UPPER_ONLY.test(a) && !/(이상|초과|[~～])/.test(a) ? upperOf(a) : null));
   const sameMain = (u) => u.arr.length > u.mainLen && u.arr.slice(0, u.mainLen).every((n, k) => n === cur[k]);
   if (cur?.length && uppers.some((u, i) => u && rs[i] === false && sameMain(u)) && !uppers.some((u, i) => u && rs[i] === true && sameMain(u))) {
     uppers.forEach((u, i) => { if (u && rs[i] === true) rs[i] = false; });
   }
+  // 같은 취약점을 버전대마다 따로 고친 표(PHP 8.3.38 미만 / 8.4.29 미만): 지금 버전대의 해결 버전 이상을 쓰면 다른 버전대의 'X 미만' 행은 해당 없음
+  // 취약점(CVE)이 다르면 그 버전대에는 해결 버전이 없다는 뜻일 수 있으므로 그대로 둠
+  const ownFix = rows.map(v => readVersions(v.fixed).filter(x => !x.plain && sameSeries(cur, x.arr)));
+  rows.forEach((v, i) => {
+    if (rs[i] !== true || !uppers[i] || ownFix[i].length || !v.cve) return;
+    const mine = rows.map((_, k) => k).filter(k => rows[k].cve === v.cve && ownFix[k].length);
+    if (mine.length && mine.every(k => rs[k] !== true && ownFix[k].every(x => compareVersions(cur, x.arr) >= 0))) rs[i] = false;
+  });
   const majors = new Set(affectedList.flatMap(a => readVersions(a).filter(r => !r.plain).map(r => r.arr[0])));
   if (majors.size < 2 || !cur?.length) return rs;
   return rs.map((r, i) => {
     const a = String(affectedList[i] || "");
     const upperOnly = r === true && UPPER_ONLY.test(a) && !/(이상|초과|[~～])/.test(a);
-    return upperOnly && majorOf(a) !== cur[0] ? false : r;
+    return upperOnly && upperOf(a)?.arr[0] !== cur[0] ? false : r;
   });
 }
 
@@ -331,7 +408,7 @@ function targetForPost(cur, candidates) {
   if (!comparable.length) return null;
   // 영향 버전 범위가 적혀 있으면 현재 버전이 들어가는 행만 사용
   // (Node.js 22.x 사용 중인데 '26.0.0 이상 26.15.1 미만'만 있는 공지 → 26.15.1을 권하지 않음)
-  const rs = rangesFor(cur, comparable.map(c => c.affected), comparable.map(c => c.fixed));
+  const rs = rangesFor(cur, comparable);
   const ranged = comparable.map((c, i) => ({ c, r: rs[i] }));
   if (ranged.some(x => x.r === true)) comparable = ranged.filter(x => x.r === true).map(x => x.c);
   else if (ranged.every(x => x.r === false)) return { ver: "", post: "", patched: true };
@@ -345,13 +422,14 @@ function targetForPost(cur, candidates) {
   const pool = best > 0 ? comparable.filter(c => shared(c.ver) === best) : comparable;
   const higher = pool.filter(c => compareVersions(c.ver, cur) > 0);
   // 해결 버전이 있지만 모두 현재 버전 이하 → 이미 조치된 상태
-  if (!higher.length) return { ver: "", post: "", patched: true };
+  // (영향 범위에 들어가는데 더 높은 해결 버전을 찾지 못했으면 조치된 것이 아님)
+  if (!higher.length) return rs.includes(true) ? null : { ver: "", post: "", patched: true };
   // 취약점마다 해결 버전이 다르면(10.1.58 / 10.1.59) 올린 뒤에도 남는 행이 없는 가장 낮은 버전
   pick(higher);
   // (같은 제품의 행끼리만: IIS처럼 OS마다 빌드가 다른 표는 서로 다른 제품)
   return higher.find(c => {
     const same = pool.filter(x => x.product === c.product);
-    return !rangesFor(parseVersion(c.ver), same.map(x => x.affected), same.map(x => x.fixed)).includes(true);
+    return !rangesFor(parseVersion(c.ver), same).includes(true);
   }) || higher[0];
 }
 
@@ -411,13 +489,15 @@ export function impactVerdict(tech, post) {
   }
   if (!use.length) return { verdict: "unknown", reason: "공지에 이 제품의 영향 버전 정보가 없습니다. 원문을 확인해 주세요.", fixed: "" };
   const label = (v) => `${v.product ? v.product + " " : ""}${v.affected || ""}`.trim();
-  const rs = rangesFor(cur, use.map(v => v.affected), use.map(v => v.fixed));
-  const inRange = use.find((v, i) => rs[i] === true);
+  const rs = rangesFor(cur, use);
+  const blurred = use.map(v => unreadable(cur, v));
+  const inRange = use.find((v, i) => rs[i] === true && !blurred[i]);
   if (inRange) {
     return { verdict: "vulnerable", reason: `${curTxt}은(는) 영향 범위(${label(inRange)})에 포함됩니다.`, fixed: String(inRange.fixed || "") };
   }
   const t = autoTargetVersion(tech, [{ ...post, extracted_versions: use }]);
   if (t?.ver) return { verdict: "vulnerable", reason: `해결 버전 ${t.ver}보다 낮은 ${curTxt}을(를) 사용 중입니다.`, fixed: t.ver };
+  if (blurred.includes(true)) return { verdict: "unknown", reason: "공지의 버전 표기를 등록한 버전과 확실히 비교할 수 없습니다. 원문을 확인해 주세요.", fixed: "" };
   if (t?.patched) return { verdict: "safe", reason: `${curTxt}은(는) 영향 범위 밖이거나 이미 해결 버전 이상입니다.`, fixed: "" };
   if (rs.every(r => r === false)) {
     return { verdict: "safe", reason: `${curTxt}은(는) 공지의 영향 범위에 포함되지 않습니다.`, fixed: "" };

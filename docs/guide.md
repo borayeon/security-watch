@@ -110,6 +110,10 @@ KISA 보호나라 공지를 제목, 내용, 기술, CVE로 찾습니다. 처음�
 | Outlook.com, Hotmail | **쓸 수 없습니다.** Microsoft가 [비밀번호로 보내는 방식을 막았습니다](https://support.microsoft.com/en-us/office/modern-authentication-methods-now-needed-to-continue-syncing-outlook-email-in-non-microsoft-email-apps-c5d65390-9676-4763-b41f-d7986499a90d). |
 | Microsoft 365 회사 메일 | 권하지 않습니다. [2027년 1월 말부터 차례로 막힙니다](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078). |
 
+- 메일에는 등록한 시스템마다 `업데이트 필요`, `직접 확인 필요`, `해당 없음`과 올릴 버전이 적힙니다.
+- 심각도 점수와 본문을 확인한 뒤 보내므로 새 공지가 뜨고 10분쯤 걸릴 수 있습니다.
+- 보내지 못하면 간격을 늘려 가며 사흘 동안 다시 보냅니다. 메일 설정을 다시 저장하면 바로 다시 시도합니다.
+
 ## 추가 기능
 
 왼쪽 아래 `추가 기능`에서 켭니다. 켠 PC에만 메뉴가 생깁니다.

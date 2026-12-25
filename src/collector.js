@@ -1,8 +1,8 @@
 import Parser from "rss-parser";
 import crypto from "node:crypto";
-import { hasPost, hasNttId, insertPost, updateNotified, getMeta, setMeta, listPostsNeedingDetail, updatePostDetail, listMsrcPending, setExtractedVersions } from "./db.js";
+import { hasPost, hasNttId, insertPost, getMeta, setMeta, listPostsNeedingDetail, refetchShiftedTables, updatePostDetail, listMsrcPending, setExtractedVersions } from "./db.js";
 import { matchTechnologies } from "./matcher.js";
-import { sendAlert } from "./notifier.js";
+import { queueAlert } from "./alerts.js";
 import { fetchKisaDetail, parseKisaList } from "./kisaParser.js";
 import { isMsMonthlyBulletin, msrcMonthId, fetchMsrcRows } from "./msrc.js";
 
@@ -26,6 +26,7 @@ async function safeFetchDetail(link) {
 
 // 상세 본문이 아직 없는 기존 공지 보강
 async function backfillDetails() {
+  refetchShiftedTables();
   const pending = listPostsNeedingDetail(15);
   let enriched = 0;
   for (const row of pending) {
@@ -76,7 +77,7 @@ export async function collectKisa({ forceNotifyExisting = false } = {}) {
     "https://www.boho.or.kr/kr/rss.do?bbsId=B0000133";
   console.log(`[RSS] 수집 시작: ${new Date().toLocaleString("ko-KR")}`);
   const feed = await parser.parseURL(feedUrl);
-  let inserted = 0, matched = 0, notified = 0;
+  let inserted = 0, matched = 0;
 
   const firstRun = getMeta("initial_import_done") !== "true";
   for (const item of feed.items || []) {
@@ -101,25 +102,17 @@ export async function collectKisa({ forceNotifyExisting = false } = {}) {
     };
     insertPost(post);
     inserted++;
-    if (matches.length) {
-      matched++;
-      const shouldNotify = !firstRun || forceNotifyExisting ||
-        String(process.env.NOTIFY_EXISTING_ON_FIRST_RUN).toLowerCase() === "true";
-      if (shouldNotify) {
-        try {
-          const sent = await sendAlert(post);
-          if (sent) { updateNotified(id); notified++; }
-        } catch (error) {
-          console.error(`[MAIL] 발송 실패: ${error.message}`);
-        }
-      }
-    }
+    if (matches.length) matched++;
+    const shouldNotify = !firstRun || forceNotifyExisting ||
+      String(process.env.NOTIFY_EXISTING_ON_FIRST_RUN).toLowerCase() === "true";
+    // 본문을 못 읽은 공지는 관련 여부를 아직 모르므로 일단 넣고, 읽은 뒤 관련 없으면 뺌
+    if (shouldNotify && (matches.length || !detail)) queueAlert(id);
   }
   if (firstRun) setMeta("initial_import_done", "true");
   const enriched = await backfillDetails();
   try { await enrichMsrc(); } catch (err) { console.warn(`[MSRC] 보강 생략: ${err.message}`); }
-  console.log(`[RSS] 완료: 신규 ${inserted}건 / 상세 보강 ${enriched}건 / 키워드 일치 ${matched}건 / 메일 ${notified}건`);
-  return { inserted, enriched, matched, notified, feedTitle: feed.title || "KISA 보안공지" };
+  console.log(`[RSS] 완료: 신규 ${inserted}건 / 상세 보강 ${enriched}건 / 키워드 일치 ${matched}건`);
+  return { inserted, enriched, matched, feedTitle: feed.title || "KISA 보안공지" };
 }
 
 // 지난 공지 가져오기: RSS에는 최신 10건만 있어서, 설치 전에 올라온 공지는 게시판 목록에서 직접 가져옴

@@ -249,12 +249,27 @@ export function insertPost(post) {
 }
 
 export function listPostsNeedingDetail(limit = 15) {
-  const stmt = db.prepare("SELECT id, title, link, content FROM posts WHERE detail_fetched_at IS NULL AND link IS NOT NULL AND link != '' LIMIT ?");
+  const stmt = db.prepare("SELECT id, title, link, content FROM posts WHERE detail_fetched_at IS NULL AND link IS NOT NULL AND link != '' ORDER BY first_seen_at DESC LIMIT ?");
   stmt.bind([limit]);
   const rows = [];
   while (stmt.step()) rows.push(stmt.getAsObject());
   stmt.free();
   return rows;
+}
+
+// 합친 칸이 있는 표를 잘못 읽어 버전이 제품명 칸에 들어간 공지(v1.0.1까지)를 한 번만 다시 읽게 함
+export function refetchShiftedTables() {
+  if (getMeta("table_refetch") === "1") return 0;
+  let n = 0;
+  for (const [id, raw] of db.exec("SELECT id, extracted_versions FROM posts WHERE detail_fetched_at IS NOT NULL")[0]?.values || []) {
+    let rows = [];
+    try { rows = JSON.parse(raw || "[]"); } catch {}
+    if (!rows.some(v => /^\d+\.\d/.test(v.product || "")) || rows.some(v => v.source === "msrc")) continue;
+    mut("UPDATE posts SET detail_fetched_at = NULL WHERE id = ?", [id]);
+    n++;
+  }
+  setMeta("table_refetch", "1");
+  return n;
 }
 
 export function updatePostDetail(id, { link, content, cves, extractedVersions, matches }) {
@@ -290,23 +305,17 @@ export function updateNotified(id) {
   saveDb();
 }
 
-// 공용 모드에서 다른 PC가 수집한 새 관련 공지 중 아직 메일을 안 보낸 것 (메일 담당 PC가 보냄)
-export function listUnnotifiedMatched(sinceIso, recentDays = 3) {
-  const stmt = db.prepare(`SELECT * FROM posts WHERE relevance = 'matched' AND notified_at IS NULL AND status = '미확인'
-    AND first_seen_at >= ? AND substr(COALESCE(NULLIF(published_at, ''), first_seen_at), 1, 10) >= ?
-    AND NOT EXISTS (SELECT 1 FROM app_meta m WHERE m.key = 'alert_failed:' || posts.id)`);
-  const day = new Date(Date.now() - recentDays * 86400000).toISOString().slice(0, 10);
-  stmt.bind([sinceIso, day]);
-  const rows = [];
-  while (stmt.step()) {
-    const r = stmt.getAsObject();
-    let matches = [], cves = [];
-    try { matches = JSON.parse(r.matched_technologies || "[]"); } catch {}
-    try { cves = JSON.parse(r.cves || "[]"); } catch {}
-    rows.push({ id: r.id, title: r.title, link: r.link, publishedAt: r.published_at, content: r.content, matches, cves });
-  }
+// 알림 메일에 쓸 공지 1건
+export function getAlertPost(id) {
+  const stmt = db.prepare("SELECT * FROM posts WHERE id = ?");
+  stmt.bind([id]);
+  const r = stmt.step() ? stmt.getAsObject() : null;
   stmt.free();
-  return rows;
+  if (!r) return null;
+  const list = (v) => { try { return JSON.parse(v || "[]"); } catch { return []; } };
+  return { id: r.id, title: r.title, link: r.link, publishedAt: r.published_at, content: r.content, status: r.status,
+    notified: !!r.notified_at, detailed: !!r.detail_fetched_at,
+    matches: list(r.matched_technologies), cves: list(r.cves), extracted_versions: list(r.extracted_versions) };
 }
 
 function todayLocal() {
@@ -428,6 +437,13 @@ export function getCveScores(cves = []) {
     stmt.free();
   }
   return map;
+}
+
+// NVD에 아직 한 번도 물어보지 않은 CVE
+export function unscoredCves(cves = []) {
+  if (!cves.length) return [];
+  const known = new Set((db.exec("SELECT cve FROM cve_scores")[0]?.values || []).map(r => r[0]));
+  return cves.filter(c => !known.has(c));
 }
 
 export function upsertCveScore(cve, { score = null, severity = "", version = "", vector = "" } = {}, save = true) {

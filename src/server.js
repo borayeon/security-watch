@@ -5,7 +5,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import sea from "node:sea";
-import { initDb, saveDb, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, getSavedRev, refreshIfChanged, refreshInBackground, flushDb, listUnnotifiedMatched, updateNotified } from "./db.js";
+import { initDb, saveDb, listPosts, getStats, updateStatus, recomputeMatches, getMeta, setMeta, getDataRev, getSavedRev, refreshIfChanged, refreshInBackground, flushDb } from "./db.js";
 import { matchTechnologies, techMatches, keywords, effectiveTech } from "./matcher.js";
 import { isVendorName, isVendorOnly, isCommonProduct } from "./names.js";
 import { autoAliases, baseName } from "./aliases.js";
@@ -26,7 +26,7 @@ import { getAgents, getAgent, pruneAgents, publicAgent, takeHeld } from "./agent
 import { EDITION, EDITION_NAME, APP_VERSION, APP_BUILD, features } from "./edition.js";
 import { getSettings, updateSettings, mailPublic, saveMail, isMailSender, sharedSettingsInfo } from "./settings.js";
 import { sharedMode, actor, pcId, withLock, LockBusyError } from "./shared.js";
-import { sendAlert } from "./notifier.js";
+import { sendPendingAlerts, resetAlertRetry } from "./alerts.js";
 import { buildBackup, backupSummary, restoreBackup, applyPendingStates, autoBackup, listBackupFiles, backupDir } from "./backup.js";
 import { certInfo, certWatchOn, certAlertRows, checkAll, addCert, updateCert, removeCert, setCertWatch, setupCerts } from "./certs.js";
 import { selfCheck, selfAlertRow } from "./self.js";
@@ -348,18 +348,6 @@ function netMessage(err) {
 }
 let collecting = false;
 let lastError = null; // { at, message }
-// 공용 모드: 다른 PC가 수집한 새 관련 공지의 알림 메일은 메일 담당 PC가 보냄
-async function sweepAlerts() {
-  if (!sharedMode || !isMailSender()) return 0;
-  const since = getMeta("alert_sweep_since");
-  if (!since) { setMeta("alert_sweep_since", new Date().toISOString()); return 0; }
-  let sent = 0;
-  for (const post of listUnnotifiedMatched(since)) {
-    try { if (await sendAlert(post)) { updateNotified(post.id); sent++; } }
-    catch (err) { console.error(`[MAIL] 발송 실패: ${err.message}`); setMeta(`alert_failed:${post.id}`, new Date().toISOString()); }
-  }
-  return sent;
-}
 // 공용 모드: 다른 PC가 방금 수집했거나 수집 중이면 정기 수집은 건너뜀 (직접 누른 '지금 수집'은 실행)
 const COLLECT_GAP_MS = Math.max(60, (pollEveryMinOf() * 60) - 60) * 1000;
 function pollEveryMinOf() { return Number(String(process.env.POLL_CRON || "*/5 * * * *").match(/^\*\/(\d+) \* \* \* \*$/)?.[1]) || 5; }
@@ -382,12 +370,11 @@ async function runCollection({ manual = false } = {}) {
         return true;
       }, { waitMs: 1000 });
     } catch { mine = false; }
-    if (!mine) { await sweepAlerts(); return { skipped: true, by: getMeta("last_collect_by") }; }
+    if (!mine) return { skipped: true, by: getMeta("last_collect_by") };
   }
   collecting = true;
   try {
     const result = await collectKisa();
-    await sweepAlerts();
     if (applyPendingStates()) afterVersionChange();
     try { autoBackup(); } catch (err) { console.warn("[BACKUP] 자동 백업 실패:", err.message); }
     setMeta("last_collect_at", new Date().toISOString());
@@ -716,7 +703,7 @@ app.post("/api/backup/restore", (req, res) => {
 // 1단계: 메일 설정 (앱 화면에서)
 app.get("/api/settings/mail", (_req, res) => res.json(mailPublic()));
 app.put("/api/settings/mail", (req, res) => {
-  try { res.json(saveMail(req.body || {})); } catch (error) { res.status(400).json({ error: error.message }); }
+  try { const saved = saveMail(req.body || {}); resetAlertRetry(); res.json(saved); } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post("/api/settings/mail/test", async (_req, res) => {
   try { await sendTestMail(); res.json({ ok: true }); } catch (error) { res.status(400).json({ error: error.message }); }
@@ -880,7 +867,13 @@ async function start() {
     runCollection().catch(error => console.error("[RSS] 정기 수집 실패:", error.message));
   });
 
+  // 보낼 알림이 있을 때만 일함 (없으면 메모리에서 목록만 확인)
+  const alertTimer = setInterval(() => {
+    sendPendingAlerts().catch(err => console.error("[MAIL] 알림 처리 실패:", err.message));
+  }, Number(process.env.ALERT_TICK_MS) || 30000);
+
   const shutdown = () => {
+    clearInterval(alertTimer);
     try { stopStatusFile(); } catch {}
     try { localTask?.stop(); } catch {}
     try { receiver?.close(); } catch {}
