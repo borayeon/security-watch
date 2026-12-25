@@ -38,9 +38,9 @@ const smtp = net.createServer(s => {
 await new Promise(r => smtp.listen(0, "127.0.0.1", r));
 
 const { initDb, insertPost, updatePostDetail, upsertCveScore, updateStatus, listMeta } = await import("../src/db.js");
-const { saveMail } = await import("../src/settings.js");
+const { saveMail, saveWebhook } = await import("../src/settings.js");
 const { saveSystems } = await import("../src/systems.js");
-const { queueAlert, sendPendingAlerts, resetAlertRetry } = await import("../src/alerts.js");
+const { queueAlert, sendPendingAlerts, resetAlertRetry, clearWebhookQueue } = await import("../src/alerts.js");
 await initDb();
 saveSystems([{ id: "s", name: "예시 서버", techs: [{ id: "t", name: "PHP", aliases: [], currentVersion: "8.3.20" }] }]);
 test.after(() => { smtp.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
@@ -129,21 +129,29 @@ await new Promise(r => hook.listen(0, "127.0.0.1", r));
 test.after(() => hook.close());
 const hookUrl = (p) => `http://127.0.0.1:${hook.address().port}${p}`;
 const mailOff = { host: "", user: "", from: "", to: "" };
+const mailOn = () => saveMail({ host: "127.0.0.1", port: smtp.address().port, user: "a@example.com", pass: "x", from: "a@example.com", to: "b@example.com" });
 
-test("webhook: 주소는 암호화해 저장하고 화면·백업에 넣지 않음, 잘못된 주소는 거절", async () => {
-  const { mailPublic, webhookUrls } = await import("../src/settings.js");
+test("webhook: 처음에는 꺼져 있고, 켜야 보냄. 주소는 암호화해 저장하고 화면·백업에 넣지 않음", async () => {
+  const { webhookPublic, webhookUrls } = await import("../src/settings.js");
   const { buildBackup } = await import("../src/backup.js");
-  for (const bad of ["discord.com/api/webhooks/1/TOKEN", "http://example.com/TOKEN", "file:///TOKEN"]) {
-    assert.throws(() => saveMail({ ...mailOff, webhook: bad }), e => /https/.test(e.message) && !e.message.includes("TOKEN"));
-  }
-  saveMail({ ...mailOff, webhook: hookUrl("/TOKEN") });
-  assert.deepEqual(webhookUrls(), [hookUrl("/TOKEN")]);
-  assert.ok(!fs.readFileSync(path.join(tmpDir, "data", "settings.json"), "utf8").includes("TOKEN"));
-  assert.equal(mailPublic().webhook, true);
-  assert.ok(!JSON.stringify(mailPublic()).includes("TOKEN"));
-  assert.equal(JSON.stringify(buildBackup()).includes("webhook"), false);
   saveMail(mailOff);
-  assert.equal(mailPublic().webhook, true, "칸을 비워 저장하면 그대로 둠");
+  process.env.WEBHOOK_URL = hookUrl("/env");
+  assert.equal(webhookPublic().on, false);
+  post("w0"); queueAlert("w0");
+  assert.deepEqual(listMeta("webhook_pending:"), [], ".env에 주소가 있어도 켜기 전에는 보내지 않음");
+  assert.equal(saveWebhook({ on: true }).ready, true);
+  assert.deepEqual(webhookUrls(), [hookUrl("/env")]);
+  delete process.env.WEBHOOK_URL;
+  assert.equal(webhookPublic().ready, false);
+  for (const bad of ["discord.com/api/webhooks/1/TOKEN", "http://example.com/TOKEN", "file:///TOKEN"]) {
+    assert.throws(() => saveWebhook({ on: true, url: bad }), e => /https/.test(e.message) && !e.message.includes("TOKEN"));
+  }
+  const pub = saveWebhook({ on: true, url: hookUrl("/TOKEN") });
+  assert.deepEqual(webhookUrls(), [hookUrl("/TOKEN")]);
+  assert.ok(pub.on && pub.saved && !JSON.stringify(pub).includes("TOKEN"));
+  assert.ok(!fs.readFileSync(path.join(tmpDir, "data", "settings.json"), "utf8").includes("TOKEN"));
+  assert.equal(JSON.stringify(buildBackup()).includes("webhook"), false);
+  assert.equal(saveWebhook({ on: true, url: "" }).saved, true, "칸을 비워 저장하면 그대로 둠");
 });
 
 test("webhook: 메일 없이도 카드를 보내고, 시스템 이름과 지금 버전은 넣지 않음", async () => {
@@ -161,7 +169,7 @@ test("webhook: 메일 없이도 카드를 보내고, 시스템 이름과 지금 
 });
 
 test("webhook: 실패해도 메일은 한 번만 가고, 웹훅만 다시 보냄", async () => {
-  saveMail({ host: "127.0.0.1", port: smtp.address().port, user: "a@example.com", pass: "x", from: "a@example.com", to: "b@example.com" });
+  mailOn();
   const now = Date.now(), m = mails.length, c = cards.length;
   post("w2"); queueAlert("w2");
   hookStatus = 500;
@@ -181,25 +189,29 @@ test("webhook: 실패해도 메일은 한 번만 가고, 웹훅만 다시 보냄
   assert.equal(await sendPendingAlerts(now), 1);
   assert.equal(mails.length, m + 2);
   assert.equal(cards.length, c + 3);
+  saveMail(mailOff);
 });
 
-test("webhook: 여러 곳 중 실패한 곳에만 다시 보내고, 끄면 보내지 않음", async () => {
+test("webhook: 여러 곳 중 실패한 곳에만 다시 보내고, 끄면 기다리던 것도 지움", async () => {
   const now = Date.now();
-  saveMail({ ...mailOff, webhook: `${hookUrl("/a")}, ${hookUrl("/bad")}` });
+  saveWebhook({ on: true, url: `${hookUrl("/a")}, ${hookUrl("/bad")}` });
   cards.length = 0;
   post("w4"); queueAlert("w4");
   assert.equal(await sendPendingAlerts(now), 0);
   assert.equal(await sendPendingAlerts(now + 6 * MIN), 0);
   assert.deepEqual(cards.map(x => x.path), ["/a", "/bad", "/bad"]);
-  saveMail({ ...mailOff, webhookOff: true });
+  assert.equal(saveWebhook({ on: false }).saved, true, "꺼도 주소는 남음");
+  clearWebhookQueue(); resetAlertRetry();
   post("w5"); queueAlert("w5");
-  assert.equal(await sendPendingAlerts(now + 60 * MIN), 0);
+  assert.deepEqual(listMeta("webhook_pending:"), []);
+  assert.equal(saveWebhook({ on: true }).on, true);
+  assert.equal(await sendPendingAlerts(now + 60 * MIN), 0, "다시 켜도 지난 알림이 몰려 가지 않음");
   assert.equal(cards.length, 3);
+  assert.equal(saveWebhook({ clear: true }).ready, false);
 });
 
 test("webhook: 이미 보낸 공지가 다시 대기열에 들어와도(공용 폴더에서 다른 PC가 늦게 저장) 또 보내지 않음", async () => {
-  updateStatus("w4", "조치 완료"); resetAlertRetry(); // 앞 시험에서 남은 것
-  saveMail({ ...mailOff, webhook: hookUrl("/a") });
+  saveWebhook({ on: true, url: hookUrl("/a") });
   cards.length = 0;
   post("w6"); queueAlert("w6");
   assert.equal(await sendPendingAlerts(), 1);
@@ -225,12 +237,12 @@ test("webhook: 여러 건을 보내는 중에 꺼져도 이미 보낸 것은 파
 });
 
 test("webhook: 풀 수 없는 주소는 켜짐 대신 이유를 알려 주고, 이상한 원문 주소는 고쳐 보냄", async () => {
-  const { mailPublic, updateSettings } = await import("../src/settings.js");
+  const { webhookPublic, updateSettings } = await import("../src/settings.js");
   const { webhookCard } = await import("../src/notifier.js");
   assert.equal(webhookCard({ title: "x", link: "https://a.example/한글 b", matches: [] }, []).url, "https://a.example/%ED%95%9C%EA%B8%80%20b");
   assert.equal(webhookCard({ title: "x", link: "https://", matches: [] }, []).url, undefined);
-  assert.equal(mailPublic().webhookError, "");
-  updateSettings({ webhook: { urlEnc: "aes:AAAA:AAAA:AAAA" } });
-  assert.match(mailPublic().webhookError, /다시 입력/);
+  assert.equal(webhookPublic().error, "");
+  updateSettings({ webhook: { on: true, urlEnc: "aes:AAAA:AAAA:AAAA" } });
+  assert.match(webhookPublic().error, /다시 입력/);
   updateSettings({ webhook: {} });
 });

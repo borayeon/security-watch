@@ -6,7 +6,7 @@
 
 ## 다음 버전
 
-- 새 공지 알림을 Discord 채널로도 받을 수 있음 (`메일 설정`에서 웹훅 주소 입력, [@reikop](https://github.com/reikop) 님 기여)
+- `추가 기능`에 Discord 알림 추가: 켜고 웹훅 주소를 넣으면 새 관련 공지를 채널로 받음 ([@reikop](https://github.com/reikop) 님 기여)
 
 ## 2026-12-25 · v1.0.2
 

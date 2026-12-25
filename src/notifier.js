@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import nodemailer from "nodemailer";
 import { computeSeverity, severityLabel } from "./severity.js";
 import { getCveScores } from "./db.js";
-import { mailConfig, mailConfigured, webhookConfigured, webhookUrls } from "./settings.js";
+import { mailConfig, mailConfigured, webhookUrls } from "./settings.js";
 import { getSystems } from "./systems.js";
 import { impactVerdict, autoTargetVersion } from "./versions.js";
 
@@ -14,21 +14,11 @@ function transport() {
 const recipients = () => mailConfig().to.split(",").map(x => x.trim()).filter(Boolean);
 const sender = () => mailConfig().from;
 
-async function sendTestMail() {
+export async function sendTestMail() {
+  if (!mailConfigured()) throw new Error("SMTP 서버, 보내는 사람, 받는 사람을 먼저 입력해 주세요.");
   await transport().sendMail({ from: sender(), to: recipients(), subject: "[Security Watch] 테스트 메일",
     text: "Security Watch 메일 설정이 정상입니다. 관련 KISA 공지 알림이 이 주소로 발송됩니다." });
-}
-// 설정한 곳(메일, 웹훅)에 모두 테스트 알림을 보내고, 실패한 곳을 알려 줌
-export async function sendTestAlert() {
-  const jobs = [];
-  if (mailConfigured()) jobs.push(["메일", sendTestMail]);
-  if (webhookConfigured()) jobs.push(["Discord", () => postWebhooks({ title: "Security Watch 테스트 알림", color: NO_SEVERITY_COLOR,
-    description: "웹훅 설정이 정상입니다. 관련 KISA 공지 알림이 이 채널로 발송됩니다." })]);
-  if (!jobs.length) throw new Error("메일 계정과 받는 사람, 또는 Discord 웹훅 주소를 먼저 입력해 주세요.");
-  const results = await Promise.allSettled(jobs.map(([, run]) => run()));
-  const failed = results.flatMap((r, i) => (r.status === "rejected" ? [`${jobs[i][0]}: ${r.reason.message}`] : []));
-  if (failed.length) throw new Error(failed.join(" / "));
-  return jobs.map(j => j[0]);
+  return true;
 }
 
 const MAX_LINES = 30; // 시스템이 많아도 메일이 너무 길지 않게
@@ -138,6 +128,11 @@ async function postWebhooks(card, done = []) {
   if (errors.length) throw new Error(errors.join(", "));
 }
 
+export async function sendTestWebhook() {
+  if (!webhookUrls().length) throw new Error("웹훅 주소를 먼저 입력해 주세요.");
+  await postWebhooks({ title: "Security Watch 테스트 알림", color: NO_SEVERITY_COLOR,
+    description: "웹훅 설정이 정상입니다. 관련 KISA 공지 알림이 이 채널로 발송됩니다." });
+}
 export async function sendWebhookAlert(post, done) {
   await postWebhooks(webhookCard(post, getSystems(), getCveScores(post.cves || [])), done);
   console.log(`[WEBHOOK] 발송 완료: ${post.title}`);

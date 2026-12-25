@@ -23,7 +23,7 @@ function localStamp(d = new Date()) {
 export function buildBackup() {
   const settings = { ...getSettings() };
   if (settings.mail) { const { passEnc, pass, ...mail } = settings.mail; settings.mail = mail; }
-  delete settings.webhook; delete settings.webhookOn; // 웹훅 주소에는 토큰이 들어 있음
+  delete settings.webhook; delete settings.webhookSender; // 웹훅 주소에는 토큰이 들어 있음
   const posts = listPosts({ limit: 0 })
     .filter(p => p.status !== "미확인" || p.action_date)
     .map(p => ({ id: p.id, nttId: nttOf(p.link), title: p.title, status: p.status, actionDate: p.action_date || "" }));
@@ -134,7 +134,7 @@ function applyBackup(b) {
     const next = { ...b.settings };
     // 메일 비밀번호는 이 PC에 저장된 것을 유지
     if (next.mail) next.mail = { ...next.mail, passEnc: cur.mail?.passEnc || "" };
-    delete next.webhook; delete next.webhookOn; // 웹훅도 이 PC의 설정을 유지
+    delete next.webhook; delete next.webhookSender; // Discord 알림도 이 PC의 설정을 유지
     updateSettings(next);
   }
   return { ...backupSummary(b), applied, pending };

@@ -40,7 +40,7 @@
       <div class="side-btns">
         <button id="help" class="ghost light">사용 안내<span id="clDot" class="cl-dot" hidden>NEW</span></button>
         <button id="openExtras" class="ghost light" data-tip="필요한 사람만 켜서 쓰는 기능입니다.">추가 기능</button>
-        <button id="openMail" class="ghost light" data-tip="관련 공지 알림을 받을 메일과 Discord를 설정합니다.">메일 설정</button>
+        <button id="openMail" class="ghost light" data-tip="관련 공지 알림을 받을 메일을 설정합니다.">메일 설정</button>
       </div>
       <span id="editionPill" class="edition-pill">1단계 · 단독</span>
       <span id="sharedPill" class="edition-pill shared-pill" hidden>공용 폴더</span>
@@ -337,7 +337,7 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
         <li>잘못 완료했으면 이슈 현황 아래 <b>최근 처리</b>에서 되돌릴 수 있습니다.</li>
         <li><b>이름 확인 필요</b>가 나오면 회사 이름 말고 제품 이름까지 적어 주세요.</li>
         <li><b>Ctrl+K</b>를 누르면 시스템, 공지, 기능을 바로 찾습니다.</li>
-        <li>보고서와 SSL 인증서 만료일은 왼쪽 아래 <b>추가 기능</b>에서 켭니다.</li>
+        <li>보고서, SSL 인증서 만료일, Discord 알림은 왼쪽 아래 <b>추가 기능</b>에서 켭니다.</li>
       </ul>
     </details>
     <button type="button" id="helpOk" class="sec-ok" autofocus>시작하기</button>
@@ -377,7 +377,7 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
         <li>화면은 이 PC에서만 열립니다. <code>.env</code>의 <code>HOST</code>를 바꾸면 같은 네트워크의 누구나 들어올 수 있으니 바꾸지 마세요.</li>
         <li>메일 비밀번호는 암호화해 저장합니다. 그래도 같은 Windows 계정을 쓰는 사람은 메일을 보낼 수 있으니 알림 전용 계정을 쓰세요. <code>.env</code>의 <code>SMTP_PASS</code>는 암호화되지 않으니 쓰지 마세요.</li>
         <li data-sec="shared">누가 바꿨는지는 Windows 계정 이름으로 남지만, 바꾸는 것을 막지는 않습니다.</li>
-        <li data-sec="shared">메일 비밀번호는 공용 폴더가 아니라 각자 PC에 저장됩니다. 알림 메일과 Discord 알림은 메일 설정에서 정한 한 PC만 보냅니다.</li>
+        <li data-sec="shared">메일 비밀번호는 공용 폴더가 아니라 각자 PC에 저장됩니다. 알림 메일은 메일 설정에서 정한 한 PC만 보냅니다.</li>
         <li data-sec="local">매일 이 PC에서 버전 확인 명령을 실행합니다. 버전이 낮아지는 등 의심스러운 결과는 <b>버전 변경 확인</b>으로 보류하니 직접 확인하세요.</li>
         <li data-sec="hub">허용할 서버는 <code>.env</code>의 <code>AGENT_ALLOW_IPS</code>에 적습니다. 보고 내용은 암호화되지 않으니 사내망에서만 쓰세요.</li>
         <li data-sec="hub">설치 스크립트에는 그 서버의 토큰이 들어 있습니다. 메신저나 메일로 보내지 말고, 유출이 의심되면 <b>새 설치 스크립트 만들기</b>로 바꾸세요.</li>
@@ -391,7 +391,7 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <h3 tabindex="-1" autofocus>메일 설정</h3>
       <button type="button" id="mailClose" class="modal-x" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="muted">관련 공지가 새로 나오면 메일이나 Discord로 알려 드립니다.</p>
+    <p class="muted">관련 공지가 새로 나오면 메일로 알려 드립니다.</p>
     <div class="mail-presets" role="group" aria-label="메일 서비스"><button type="button" data-mailpreset="gmail">Gmail</button><button type="button" data-mailpreset="naver">네이버</button><button type="button" data-mailpreset="custom">직접 입력</button></div>
     <div id="mailHow" class="mail-how" hidden></div>
     <div class="mail-grid" id="mailServer" hidden>
@@ -403,11 +403,9 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <label>메일 계정<input id="mail_user" placeholder="me@gmail.com" autocomplete="off"></label>
       <label>비밀번호<input id="mail_pass" type="password" autocomplete="new-password"></label>
       <label>받는 사람<input id="mail_to" placeholder="여러 명이면 쉼표로 구분"></label>
-      <label>Discord 웹훅 주소 (선택)<input id="mail_webhook" type="password" autocomplete="new-password"><span class="fld-hint">Discord 채널 설정의 연동 → 웹후크에서 만듭니다. 시스템 이름과 지금 버전은 보내지 않습니다.</span></label>
-      <label class="chk" id="mailHookOff" hidden><input type="checkbox" id="mail_webhook_off"> Discord 알림 끄기 (저장한 주소 지우기)</label>
     </div>
     <div id="mailSenderBox" class="mail-sender" hidden>
-      <label class="chk"><input type="checkbox" id="mail_sender"> 팀 알림을 이 PC에서 보냅니다</label>
+      <label class="chk"><input type="checkbox" id="mail_sender"> 팀 알림 메일을 이 PC에서 보냅니다</label>
       <div id="mailSenderNote" class="muted"></div>
     </div>
     <p id="mailState"></p>
@@ -420,7 +418,7 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       </ul>
     </details>
     <div class="modal-btns">
-      <button type="button" id="mailTest" class="ghost bordered">저장 후 테스트 알림</button>
+      <button type="button" id="mailTest" class="ghost bordered">저장 후 테스트 메일</button>
       <button type="button" id="mailSave" class="done">저장</button>
     </div>
   </dialog>
@@ -443,6 +441,18 @@ SW|Nginx|nginx version: nginx/1.26.0"></textarea>
       <span class="extra-txt"><b>보고서</b><span>현황을 PDF, Word, 메일 글로 만듭니다.</span></span><input type="checkbox" class="switch" id="extraReport"></label>
     <label class="extra-item"><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2"/></svg></span>
       <span class="extra-txt"><b>SSL 인증서 만료일</b><span>만료되기 전에 알려 드립니다.</span></span><input type="checkbox" class="switch" id="extraCert"></label>
+    <label class="extra-item"><span class="sec-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M8 11h.01M12 11h.01M16 11h.01"/></svg></span>
+      <span class="extra-txt"><b>Discord 알림</b><span>관련 공지가 새로 나오면 Discord 채널로 알려 드립니다.</span></span><input type="checkbox" class="switch" id="extraHook"></label>
+    <div id="hookBox" class="hook-box" hidden>
+      <div class="mail-grid one"><label>웹훅 주소<input id="hookUrl" type="password" autocomplete="new-password"><span class="fld-hint">Discord 채널 편집의 연동 → 웹후크에서 만듭니다. 시스템 이름과 지금 쓰는 버전은 보내지 않습니다.</span></label></div>
+      <div id="hookState"></div>
+      <div class="modal-btns">
+        <button type="button" id="hookClear" class="ghost bordered" hidden>주소 지우기</button>
+        <button type="button" id="hookTest" class="ghost bordered">저장 후 테스트 알림</button>
+        <button type="button" id="hookSave" class="done">저장</button>
+      </div>
+    </div>
+    <p id="hookNote" class="muted" hidden></p>
   </dialog>
   <dialog id="clModal" class="modal wide">
     <div class="modal-head">

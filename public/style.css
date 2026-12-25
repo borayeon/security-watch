@@ -1473,3 +1473,7 @@ button.danger-fill { background: #dc2626; color: #fff; }
 .self-foot { margin: 14px 0 0; font-size: 12px; line-height: 1.6; }
 @media (max-width: 720px) { .self-note { flex-wrap: wrap; } .self-note > div { flex-basis: 100%; } }
 .self-parts li li .muted { display: block; font-size: 12px; }
+.hook-box { margin: 0 0 6px 62px; }
+.hook-box .mail-grid { margin-bottom: 0; }
+#hookState { margin: 10px 0; font-size: 13px; color: var(--ink-2); }
+#hookNote { font-size: 12.5px; margin: 6px 0 0; }
