@@ -96,11 +96,14 @@ export function mergeSystems(base, disk, mine) {
   }), sysChanged);
 }
 // 화면 저장: baseRev(화면이 읽은 판)가 지금 파일과 다르면 합친 뒤 저장
-export function saveSystemsMerged(list, baseRev) {
+// baseList: 저장하는 동안 화면에서 또 고쳤을 때, 바로 앞 저장에 보낸 목록. 그 뒤에 바뀐 칸만 얹음
+export function saveSystemsMerged(list, baseRev, baseList) {
   return withLock(() => {
     const disk = getSystems();
     let next = list;
-    if (baseRev && baseRev !== currentRev && snapshots.has(baseRev) && Array.isArray(list)) {
+    if (Array.isArray(baseList) && Array.isArray(list)) {
+      next = mergeSystems(baseList, disk, list);
+    } else if (baseRev && baseRev !== currentRev && snapshots.has(baseRev) && Array.isArray(list)) {
       next = mergeSystems(JSON.parse(snapshots.get(baseRev)), disk, list);
     }
     return saveSystemsRaw(next);

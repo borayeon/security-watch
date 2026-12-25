@@ -676,6 +676,99 @@ test("공용 폴더 모드: 동시 편집 합치기 (서로 다른 칸은 둘 �
   assert.deepEqual(out[0].techs[0].acks, { p1: { status: "done" } });
 });
 
+// public/app.js의 저장 코드를 그대로 가져와, 서버 대신 saveSystemsMerged에 바로 이어 붙임
+async function saveHarness(list) {
+  const { saveSystemsMerged, systemsRev } = await import("../src/systems.js");
+  saveSystems(list);
+  const src = fs.readFileSync(path.resolve("public/app.js"), "utf8").replace(/\r\n/g, "\n");
+  const part = (re) => { const m = src.match(re); assert.ok(m, String(re)); return m[0]; };
+  const nop = () => {};
+  const gate = { hold: null, sent: null };
+  const ctx = vm.createContext({
+    structuredClone, clearTimeout: nop, setTimeout: () => 0, // 자동 저장 시계는 멈추고 시험에서 직접 부름
+    document: { getElementById: () => null, activeElement: null },
+    markRefreshed: nop, renderSystems: nop, renderSystemsKeepFocus: nop, renderIssues: nop, renderLedger: nop,
+    setSaveState: nop, loadPosts: nop, loadStats: nop, note: nop, tell: nop,
+    api: async (_url, o) => {
+      const body = JSON.parse(o.body), again = Array.isArray(body.base);
+      const saved = saveSystemsMerged(again ? body.systems : body, o.headers["X-Base-Rev"], again ? body.base : null);
+      const rev = systemsRev();
+      gate.sent?.();
+      await gate.hold;
+      vm.runInContext(`lastSysRev = "${rev}"`, ctx);
+      return structuredClone(saved);
+    }
+  });
+  vm.runInContext([
+    "let data = [], edit = [], dirty = false, lastDataJson = '';",
+    part(/let lastSysRev = [^\n]+/), part(/let editBaseSent = [^\n]+/),
+    part(/let editSeq = [^\n]+/), part(/let saveTimer = [^\n]+/), part(/let savePromise = [^\n]+/),
+    part(/function applyServerSystems\([\s\S]*?\n\}/), part(/function setDirty\([\s\S]*?\n\}/), part(/async function saveAll\([\s\S]*?\n\}/)
+  ].join("\n"), ctx);
+  const run = (code) => vm.runInContext(code, ctx);
+  ctx.first = getSystems();
+  run(`lastSysRev = "${systemsRev()}"; applyServerSystems(first, { forceRender: true })`);
+  return {
+    run,
+    edit: (code) => run(`${code}; setDirty(true)`),
+    save: () => run("saveAll(true)"),
+    // 저장 요청이 서버에 닿은 뒤, 답이 오기 전에 during을 실행
+    async saveWhile(during) {
+      let release;
+      gate.hold = new Promise(r => { release = r; });
+      const reached = new Promise(r => { gate.sent = r; });
+      const p = run("saveAll(true)");
+      await reached;
+      during();
+      gate.hold = gate.sent = null;
+      release();
+      await p;
+    }
+  };
+}
+const saveBase = () => [
+  { id: "s1", name: "웹", techs: [{ id: "t1", name: "nginx", currentVersion: "1.26.0" }, { id: "t2", name: "PHP", currentVersion: "8.1.2" }] },
+  { id: "s2", name: "DB", techs: [{ id: "t3", name: "PostgreSQL", currentVersion: "16.4" }] }];
+
+test("자동 저장: 저장하는 동안 원래 값으로 되돌려도 그 값이 저장됨", async () => {
+  const h = await saveHarness(saveBase());
+  h.edit("edit[0].techs[0].currentVersion = ''; edit[1].name = 'DB2'; edit[0].techs[1].targetVersion = '9'; edit[0].techs[1].aliases = ['x']; edit[1].techs.push({ id: 't9', name: 'Redis' })");
+  await h.saveWhile(() => {
+    assert.equal(getSystems()[0].techs[0].currentVersion, "");
+    h.edit("edit[0].techs[0].currentVersion = '1.26.0'; edit[1].name = 'DB'; edit[0].techs[1].targetVersion = ''; edit[0].techs[1].aliases = []; edit[1].techs.pop()");
+  });
+  // 두 번째 저장 중에도 또 고침
+  await h.saveWhile(() => h.edit("edit[0].techs[1].currentVersion = '8.3.0'"));
+  await h.saveWhile(() => h.edit("edit[0].techs[1].currentVersion = '8.1.2'"));
+  await h.save();
+  const [web, db] = getSystems();
+  assert.equal(web.techs[0].currentVersion, "1.26.0");
+  assert.equal(web.techs[1].currentVersion, "8.1.2");
+  assert.equal(web.techs[1].targetVersion, "");
+  assert.deepEqual(web.techs[1].aliases, []);
+  assert.equal(db.name, "DB");
+  assert.deepEqual(db.techs.map(t => t.id), ["t3"]); // 저장 중에 지운 기술이 되살아나지 않음
+  assert.equal(h.run("dirty"), false);
+  assert.equal(h.run("editBaseSent"), null);
+  assert.equal(h.run("edit[0].techs[0].currentVersion"), "1.26.0");
+});
+
+test("자동 저장: 저장하는 동안 또 고쳐도 다른 PC가 바꾼 칸은 덮어쓰지 않음", async () => {
+  const h = await saveHarness(saveBase());
+  const other = (fn) => { const l = getSystems(); fn(l); saveSystems(l); };
+  other(l => { l[0].techs[1].currentVersion = "8.3.9"; });          // 내 첫 저장 전에 다른 PC가 바꿈
+  h.edit("edit[0].techs[0].currentVersion = ''");
+  await h.saveWhile(() => {
+    h.edit("edit[0].techs[0].currentVersion = '1.26.0'");
+    other(l => { l[1].techs[0].currentVersion = "16.9"; l.push({ id: "s3", name: "새 서버", techs: [] }); }); // 두 저장 사이에도 바꿈
+  });
+  await h.save();
+  const out = getSystems();
+  assert.deepEqual(out.flatMap(s => s.techs).map(t => t.currentVersion), ["1.26.0", "8.3.9", "16.9"]);
+  assert.deepEqual(out.map(s => s.id), ["s1", "s2", "s3"]);
+  assert.equal(h.run("edit[0].techs[1].currentVersion"), "8.3.9"); // 화면에도 다른 PC 값이 보임
+});
+
 test("OS 기술: 괄호 안 플랫폼 표기만 같은 다른 회사 제품 행은 쓰지 않음, Hotpatch 행은 일반 행이 있으면 제외", async () => {
   const { kisaVersionExamples, autoTargetVersion, impactVerdict } = await import("../src/versions.js");
   const nvidia = { published_at: "2026-12-07", extracted_versions: [

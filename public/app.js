@@ -90,6 +90,8 @@ async function api(url, options = {}) {
 }
 // 공용 폴더 모드: 화면이 고치기 시작한 시스템 목록의 판 (저장할 때 서버가 다른 사람 변경과 합침)
 let lastSysRev = "", editBaseRev = "";
+// 저장하는 동안 또 고쳤으면, 다음 저장은 방금 보낸 내용과 비교해야 함 (옛 판과 비교하면 원래 값으로 되돌린 칸을 '안 고침'으로 봄)
+let editBaseSent = null;
 
 /* ───────── 탭 ───────── */
 var reportOn = false; // 추가 기능: 보고서를 이 PC에서 켰는지 (health()가 채움)
@@ -581,7 +583,7 @@ function applyServerSystems(next, { forceRender = false, refreshedAt } = {}) {
   lastDataJson = nextJson;
   data = next;
   markRefreshed(refreshedAt || new Date());
-  if (!dirty) editBaseRev = lastSysRev;
+  if (!dirty) { editBaseRev = lastSysRev; editBaseSent = null; }
   if (!dirty && (changed || forceRender)) { edit = structuredClone(data); renderSystems(); }
   if (changed || forceRender) { renderIssues(); renderLedger(); }
 }
@@ -650,10 +652,11 @@ async function saveAll(silent = false) {
     advisoryLink: t.advisoryLink, updatedAt: t.updatedAt, versionSource: t.versionSource })) }));
   setSaveState("saving");
   savePromise = (async () => {
-    const saved = await api("/api/systems", { method: "PUT", body: JSON.stringify(payload), headers: { "Content-Type": "application/json", "X-Base-Rev": editBaseRev } });
-    if (seq !== editSeq) { applyServerSystems(saved); return; } // 저장 중에 또 고쳤으면 다음 저장에서 반영
+    const saved = await api("/api/systems", { method: "PUT", body: JSON.stringify(editBaseSent ? { systems: payload, base: editBaseSent } : payload), headers: { "Content-Type": "application/json", "X-Base-Rev": editBaseRev } });
+    if (seq !== editSeq) { editBaseSent = payload; applyServerSystems(saved); return; } // 저장 중에 또 고쳤으면 다음 저장에서 반영
     dirty = false;
     editBaseRev = lastSysRev;
+    editBaseSent = null;
     lastDataJson = JSON.stringify(saved);
     data = saved;
     edit = structuredClone(saved);

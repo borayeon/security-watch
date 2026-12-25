@@ -611,7 +611,9 @@ app.get("/api/version-guide", (req, res) => {
 app.put("/api/systems", (req, res) => {
   try {
     const before = techNames(getSystems());
-    const saved = saveSystemsMerged(req.body, String(req.get("X-Base-Rev") || ""));
+    // 보통은 목록만 오고, 저장하는 동안 또 고친 경우에는 { systems, base }로 앞서 보낸 목록이 같이 옴
+    const again = Array.isArray(req.body?.base);
+    const saved = saveSystemsMerged(again ? req.body.systems : req.body, String(req.get("X-Base-Rev") || ""), again ? req.body.base : null);
     pruneAgents(saved.map(s => s.id));
     recompute();
     const openMatchedIds = listPosts({ relevance: "matched", limit: 0 }).filter(p => OPEN.has(p.status)).map(p => p.id);
