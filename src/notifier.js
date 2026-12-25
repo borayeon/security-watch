@@ -64,3 +64,72 @@ export async function sendAlert(post) {
   await transport().sendMail({ from: sender(), to: recipients(), ...composeAlert(post, getSystems(), getCveScores(post.cves || [])) });
   console.log(`[MAIL] 발송 완료: ${post.title}`);
 }
+
+// 웹훅 카드 왼쪽 색 (긴급/높음/중간/낮음, 미분류는 회색)
+const SEVERITY_COLORS = { critical: 0xE74C3C, high: 0xE67E22, medium: 0xF1C40F, low: 0x3498DB };
+const NO_SEVERITY_COLOR = 0x95A5A6;
+const CAUTION = "키워드 일치 결과이며 실제 취약 여부를 확정한 것이 아닙니다.";
+
+// WEBHOOK_URL: Discord/Slack 호환 수신 웹훅 주소 (쉼표로 여러 개)
+function webhookUrls() {
+  return String(process.env.WEBHOOK_URL || "").split(",").map(x => x.trim()).filter(Boolean);
+}
+
+// 발송 시점의 심각도 (NVD 점수가 캐시에 있으면 사용, 없으면 KISA 본문 CVSS 또는 키워드 추정)
+function describe(post) {
+  const sev = computeSeverity(post, getCveScores(post.cves || []));
+  const sevText = sev.severity
+    ? `${severityLabel(sev.severity)}${sev.score ? ` (CVSS ${sev.score})` : ""}${sev.source === "keyword" ? " - 추정" : ""}`
+    : "미분류";
+  const subjectTag = sev.severity === "critical" || sev.severity === "high" ? `[${severityLabel(sev.severity)}] ` : "";
+  const techText = (post.matches || []).map(t =>
+    `- ${t.name}${t.version ? ` (등록 버전: ${t.version})` : ""}${t.environment ? ` / ${t.environment}` : ""}`
+  ).join("\n");
+  return { sev, sevText, subjectTag, techText };
+}
+
+const clip = (text, max) => {
+  const s = String(text || "").trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+};
+
+function formatDate(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return value || "확인 필요";
+  return date.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "short" });
+}
+
+// Discord 웹훅 형식(embeds). Discord 형식을 받는 다른 메신저에도 그대로 보낼 수 있음
+export function webhookPayload(post, d = describe(post)) {
+  const fields = [
+    { name: "심각도", value: clip(`${d.sevText}${d.sev.detail ? `\n근거: ${d.sev.detail}` : ""}`, 1024), inline: true },
+    { name: "게시일", value: formatDate(post.publishedAt), inline: true },
+    { name: "관련 기술", value: clip(d.techText || "-", 1024) }
+  ];
+  const cves = [...new Set(post.cves || [])];
+  if (cves.length) {
+    fields.push({ name: "CVE", value: clip(cves.slice(0, 15).join(", ") + (cves.length > 15 ? ` 외 ${cves.length - 15}건` : ""), 1024) });
+  }
+  return {
+    username: process.env.WEBHOOK_USERNAME || "Security Watch",
+    embeds: [{
+      title: clip(`${d.subjectTag}${post.title}`, 256),
+      url: /^https?:\/\//.test(post.link || "") ? post.link : undefined,
+      description: "KISA 보안공지에서 등록 기술과 일치하는 키워드가 발견되었습니다.\n영향 제품 및 버전 범위를 원문에서 확인해 주세요.",
+      color: SEVERITY_COLORS[d.sev.severity] ?? NO_SEVERITY_COLOR,
+      fields,
+      footer: { text: `Security Watch · ${CAUTION}` }
+    }]
+  };
+}
+
+async function sendWebhook(url, payload) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000)
+  });
+  // 주소에 토큰이 들어 있으므로 오류 메시지에 URL을 남기지 않음
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
