@@ -136,7 +136,7 @@ npm run build:exe
 
 ## 내부 동작
 
-![시스템 구성도: KISA 보호나라, MSRC, NVD에서 정보를 받아 PC의 로컬 서버가 처리하고 폴더에 저장합니다](images/architecture.png)
+![시스템 구성도: KISA 보호나라, MSRC, NVD에서 정보를 받아 PC의 로컬 서버가 처리하고, 공용 폴더에 저장하고, 메일과 Discord로 알립니다](images/architecture.png)
 
 **수집과 판정**
 

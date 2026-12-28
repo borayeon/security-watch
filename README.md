@@ -109,6 +109,27 @@ npm start
 
 버그와 제안은 [Issues](https://github.com/borayeon/security-watch/issues)에 남겨 주세요. 화면 캡처를 올릴 때는 시스템 이름과 버전 같은 사내 정보를 먼저 지워 주세요.
 
+### 개발 스택
+
+| 구분 | 사용 기술 |
+|---|---|
+| 언어 | JavaScript (서버, 화면), C# (Windows 트레이와 알림 창) |
+| 서버 | Node.js 22.13 이상, Express 5 |
+| 화면 | HTML, CSS, JavaScript (프레임워크 없음) |
+| 데이터 | SQLite (sql.js), JSON 설정 파일 |
+| 공지 수집 | rss-parser, node-cron |
+| 알림 | Windows 알림 창, 메일 (Nodemailer), Discord 웹훅 |
+| 외부 데이터 | KISA 보호나라, Microsoft MSRC, NVD |
+| 암호화 | Windows DPAPI (메일 비밀번호, 웹훅 주소) |
+| 실행 파일 빌드 | esbuild, Node.js SEA, postject, .NET WinForms |
+| 테스트 | Node.js 내장 테스트 (`node --test`) |
+
+### 시스템 구성도
+
+팀이 공용 폴더에서 함께 쓸 때의 구성입니다. 혼자 쓰면 공용 폴더 자리에 내 PC의 프로그램 폴더가 들어갑니다.
+
+![시스템 구성도: KISA 보호나라, MSRC, NVD에서 정보를 받아 PC의 로컬 서버가 처리하고, 공용 폴더에 저장하고, 메일과 Discord로 알립니다](docs/images/architecture.png)
+
 ## 라이선스
 
 [MIT License](LICENSE)
