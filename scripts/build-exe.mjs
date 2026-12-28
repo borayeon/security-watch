@@ -129,6 +129,7 @@ const serverGzLength = fs.statSync(serverGz).size;
 fs.writeFileSync(versionCs, `\ufeff[assembly: System.Reflection.AssemblyVersion("${appVersion}.0")]
 [assembly: System.Reflection.AssemblyFileVersion("${appVersion}.0")]
 [assembly: System.Reflection.AssemblyInformationalVersion("${appVersion} (빌드 ${buildTime})")]
+[assembly: System.Reflection.AssemblyTitle("Security Watch")]
 [assembly: System.Reflection.AssemblyProduct("Security Watch")]
 namespace SecurityWatchLauncher { internal static class AppInfo { public const string Version = "${appVersion}"; public const string ServerSha256 = "${serverSha}"; public const string ServerDir = "${serverDir}"; public const int ServerGzLength = ${serverGzLength}; } }
 `);
@@ -145,6 +146,7 @@ execFileSync(csc, [
   path.join(root, "scripts", "TrayLauncher.cs"),
   path.join(root, "scripts", "AlertWindow.cs"),
   path.join(root, "scripts", "TrayPin.cs"),
+  path.join(root, "scripts", "AutoStart.cs"),
   versionCs
 ], { stdio: "inherit" });
 

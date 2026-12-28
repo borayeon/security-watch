@@ -33,8 +33,9 @@ npm start
 | 콘솔 창 없이 트레이와 앱 창으로 실행 | `Security-Watch.vbs` |
 | 서버만 실행 | `start.bat` 또는 `npm start` |
 | 실행 파일을 트레이만 띄워 실행 | `Security-Watch-*.exe --no-browser` |
-| 시작프로그램 등록 | `scripts/startup-register.bat` |
-| 시작프로그램 해제 | `scripts/startup-unregister.bat` |
+| 실행 파일의 자동 시작 (트레이 메뉴로 켜고 끔, `scripts/AutoStart.cs`) | `Security-Watch-*.exe --autostart` |
+| 시작프로그램 등록 (소스로 실행할 때) | `scripts/startup-register.bat` |
+| 시작프로그램 해제 (소스로 실행할 때) | `scripts/startup-unregister.bat` |
 
 ## `.env` 옵션
 

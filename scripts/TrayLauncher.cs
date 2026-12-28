@@ -38,6 +38,8 @@ namespace SecurityWatchLauncher
         private static Control _ui;
         private static NotifyIcon _notify;
         private static ToolStripMenuItem _statusItem;
+        private static ToolStripMenuItem _autoItem;
+        private const string TrayMutexName = "Global\\SecurityWatchTray";
         private static Icon _iconOn;
         private static Icon _iconOff;
         private static Icon _iconAlert;
@@ -115,6 +117,9 @@ namespace SecurityWatchLauncher
         [STAThread]
         private static void Main(string[] args)
         {
+            // 자동 시작용 복사본: 공용 폴더가 연결되면 그곳의 exe를 켜고 끝냄
+            if (HasArg(args, AutoStart.WaitArg)) { AutoStart.WaitAndLaunch(TrayMutexName); return; }
+
             try { SetProcessDPIAware(); } catch { } // 화면 배율 125%·150%에서 글자가 흐리지 않게
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -129,19 +134,21 @@ namespace SecurityWatchLauncher
             _pendingFilePath = Path.Combine(_exeDir, "data", "tray-pending" + pcTag + ".txt");
             LoadSeenPostIds();
             LoadPendingAlerts();
-            bool noBrowser = Array.Exists(args, a => string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase));
+            bool quiet = HasArg(args, AutoStart.QuietArg); // 로그인할 때 자동으로 켜짐: 대시보드와 안내 풍선 없이 트레이만
+            bool noBrowser = quiet || HasArg(args, "--no-browser");
             string connectHost = (_host == "0.0.0.0" || _host == "::") ? "127.0.0.1" : _host;
             _url = "http://" + connectHost + ":" + _port;
 
             // 이 PC에서는 한 개만 실행 (폴더·단계·포트가 달라도). 이미 실행 중이면 그쪽 대시보드를 앞으로 띄우고 끝냄
             bool createdNew;
             Mutex mutex;
-            try { mutex = new Mutex(true, "Global\\SecurityWatchTray", out createdNew); }
+            try { mutex = new Mutex(true, TrayMutexName, out createdNew); }
             catch (UnauthorizedAccessException) { mutex = null; createdNew = false; } // 다른 Windows 계정이 실행 중
             using (mutex)
             {
                 if (!createdNew)
                 {
+                    if (quiet) return; // 이미 켜져 있으면 자동 시작은 조용히 끝냄
                     bool signaled = false;
                     try
                     {
@@ -210,6 +217,7 @@ namespace SecurityWatchLauncher
                     Visible = true
                 };
                 TrayPin.ShowOnce(Application.ExecutablePath);
+                ThreadPool.QueueUserWorkItem(_ => AutoStart.Refresh(Application.ExecutablePath));
 
                 var menu = new ContextMenuStrip();
                 _statusItem = new ToolStripMenuItem("상태: 확인 중") { Enabled = false };
@@ -220,6 +228,9 @@ namespace SecurityWatchLauncher
                 menu.Items.Add("폴더 열기", null, (s, e) => OpenFolder());
                 menu.Items.Add("알림 테스트", null, (s, e) => ShowTestAlert());
                 menu.Items.Add("서버 재시작", null, (s, e) => RestartServerAsync());
+                _autoItem = new ToolStripMenuItem("자동 시작 켜기", null, (s, e) => ToggleAutoStart());
+                menu.Items.Add(_autoItem);
+                menu.Opening += (s, e) => _autoItem.Text = AutoStart.IsOnFor(Application.ExecutablePath) ? "자동 시작 끄기" : "자동 시작 켜기";
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("종료 (서버 중지)", null, (s, e) => ExitApp());
 
@@ -249,7 +260,7 @@ namespace SecurityWatchLauncher
                         if (ready)
                         {
                             if (!noBrowser) OpenDashboard();
-                            _notify.ShowBalloonTip(3000, "Security Watch", "백그라운드에서 구동 중입니다. 신규 보안공지가 감지되면 확인할 때까지 알림 창으로 알려드립니다.", ToolTipIcon.Info);
+                            if (!quiet) _notify.ShowBalloonTip(3000, "Security Watch", "백그라운드에서 구동 중입니다. 신규 보안공지가 감지되면 확인할 때까지 알림 창으로 알려드립니다.", ToolTipIcon.Info);
                             if (_pendingAlerts.Count > 0) ShowAlertWindow(false);
                             CheckNewAlertsAsync();
                         }
@@ -258,6 +269,37 @@ namespace SecurityWatchLauncher
 
                 Application.Run();
             }
+        }
+
+        private static bool HasArg(string[] args, string name)
+        {
+            return Array.Exists(args, a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // 공용 폴더에서는 켤 때 exe를 이 PC로 복사하느라 몇 초 걸릴 수 있어 뒤에서 처리
+        private static void ToggleAutoStart()
+        {
+            string exe = Application.ExecutablePath;
+            bool turnOn = !AutoStart.IsOnFor(exe);
+            _autoItem.Enabled = false;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string error = null;
+                try { if (turnOn) AutoStart.Enable(exe); else AutoStart.Disable(); }
+                catch (Exception ex) { error = ex.Message; }
+                RunOnUi(() =>
+                {
+                    _autoItem.Enabled = true;
+                    if (error != null)
+                        _notify.ShowBalloonTip(5000, "Security Watch", "자동 시작을 " + (turnOn ? "켜지" : "끄지") + " 못했습니다. " + error, ToolTipIcon.Warning);
+                    else if (turnOn)
+                        _notify.ShowBalloonTip(4000, "Security Watch", "자동 시작을 켰습니다. 이 PC에서 Windows에 로그인하면 트레이로 켜집니다.", ToolTipIcon.Info);
+                    else if (AutoStart.FindStartupShortcut() != null)
+                        _notify.ShowBalloonTip(8000, "Security Watch", "자동 시작을 껐습니다. 시작프로그램 폴더에 직접 넣은 바로 가기가 남아 있어 계속 켜질 수 있습니다. Win+R에서 shell:startup을 열어 지워 주세요.", ToolTipIcon.Warning);
+                    else
+                        _notify.ShowBalloonTip(4000, "Security Watch", "자동 시작을 껐습니다. 지금 켜져 있는 프로그램은 그대로 둡니다.", ToolTipIcon.Info);
+                });
+            });
         }
 
         private static void OnSessionEnding(object sender, SessionEndingEventArgs e)
